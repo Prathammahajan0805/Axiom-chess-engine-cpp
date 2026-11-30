@@ -4,8 +4,6 @@ A **UCI-compatible chess engine written in C++17**, built around a bitboard boar
 
 The engine speaks the [Universal Chess Interface](https://www.shredderchess.com/download/div/uci.zip) over standard input/output, so it plugs straight into GUIs and match runners such as Cute Chess or Arena.
 
-> Everything in this document was checked against the source in `bitboards/`. Where a feature is partial or has a known rough edge, it is called out explicitly in [Known limitations](#known-limitations) rather than glossed over.
-
 ---
 
 ## Table of contents
@@ -33,7 +31,7 @@ The engine speaks the [Universal Chess Interface](https://www.shredderchess.com/
    - [Evaluation](#evaluation)
 8. [Testing and benchmarking](#testing-and-benchmarking)
 9. [Regenerating magic numbers](#regenerating-magic-numbers)
-10. [Legacy prototype (repository root)](#legacy-prototype-repository-root)
+10. [Legacy prototype (`mailbox/`)](#legacy-prototype-mailbox)
 11. [Known limitations](#known-limitations)
 12. [Troubleshooting](#troubleshooting)
 13. [Author and license](#author-and-license)
@@ -44,45 +42,43 @@ The engine speaks the [Universal Chess Interface](https://www.shredderchess.com/
 
 | Area | What is implemented |
 |---|---|
-| **Board** | 12 piece bitboards + white/black/occupied bitboards, 64-square mailbox (`pieceOn`), FEN import/export of the piece-placement field, incremental Zobrist and pawn hashes |
+| **Board** | 12 piece bitboards + white/black/occupied bitboards, 64-square mailbox (`pieceOn`), FEN loading, piece-placement FEN export, incremental Zobrist and pawn hashes |
 | **Move generation** | Fully **legal** generation (no pseudo-legal filtering): checker/pin detection, check masks, pin rays, en-passant discovered-check test, castling rules, all four promotion pieces; generation modes `ALL`, `CAPTURES`, `QUITE` (quiet) |
 | **Sliding attacks** | Magic bitboards for rooks and bishops with precomputed magic numbers; `line[][]` and `between[][]` lookup tables |
 | **Search** | Iterative deepening, aspiration windows, principal-variation search, quiescence search, triangular PV table, mate-distance pruning |
 | **Pruning / reductions** | Null-move pruning, reverse futility, razoring, ProbCut, futility pruning, late-move pruning, SEE pruning, late-move reductions, internal iterative reduction |
-| **Extensions** | Check extension, singular extension |
+| **Extensions** | Check extension.|
 | **Move ordering** | TT move, SEE-aware capture scoring, killers, counter-moves, butterfly history, 1-ply continuation history, capture history |
 | **Evaluation** | Tapered (mid/end game) PeSTO-style piece-square tables plus mobility, pawn structure (cached), king safety, rooks, threats, outposts, bishop pair, space, imbalance, and opposite-colour-bishop scaling; pawn-hash-indexed **correction history** on the static eval |
 | **Draw detection** | Repetition, 50-move rule, insufficient material |
-| **Transposition table** | Power-of-two sized, depth-preferred replacement, mate-score normalisation, resizable through the UCI `Hash` option |
+| **Transposition table** | Power-of-two sized, kept between moves, mate-score normalisation, resizable through the UCI `Hash` option (default 16 MB) |
 | **Static exchange evaluation** | Iterative swap-list SEE with least-valuable-attacker and x-ray handling |
-| **Time management** | Per-move budget from clocks, dynamic soft limit (best-move stability, score trend, node-share), "easy move" early exit, hard limit checked inside the search |
+| **Time management** | Per-move budget from clocks, soft limit that can end a move early (best-move stability, score trend, node share), "easy move" exit, hard limit checked inside the search |
 | **Parallel search** | Configurable thread count (`Threads`), per-thread state, shared transposition table |
-| **Protocol** | UCI: `uci`, `isready`, `ucinewgame`, `position`, `go`, `setoption`, `stop`, `ponderhit`, `quit` |
-| **Tooling** | Perft/divide routine, a perft-based `bench()` helper, and a standalone magic-number generator |
+| **Protocol** | UCI: `uci`, `isready`, `ucinewgame`, `position`, `go`, `setoption`, `stop`, `ponderhit`, `quit`, plus `bench` and `go perft` |
+| **Tooling** | Perft/divide (`go perft N`), a perft-based speed benchmark (`bench`), and a standalone magic-number generator |
 
 ---
 
 ## Quick start
 
 ```bash
-# 1. Build (Linux/macOS shown; see "Building" for Windows)
-cd bitboards
-g++ -O3 -std=c++17 -pthread \
-    attacks.cpp bitboards.cpp board.cpp magic.cpp main.cpp makeMove.cpp \
-    movegen.cpp perft.cpp zobrist.cpp uci.cpp search.cpp evaluation.cpp \
-    see.cpp TT.cpp -o chess
-# (main.cpp currently includes <windows.h>; remove that line on Linux/macOS.)
-
-# 2. Talk to it
+git clone https://github.com/Prathammahajan0805/Axiom-chess-engine-cpp.git
+cd Axiom-chess-engine-cpp/bitboards
+g++ -O3 -std=c++17 -pthread attacks.cpp bitboards.cpp board.cpp magic.cpp main.cpp makeMove.cpp movegen.cpp perft.cpp zobrist.cpp uci.cpp search.cpp evaluation.cpp see.cpp TT.cpp benchmark.cpp -o chess
 ./chess
+```
+
+Then type:
+
+```
 uci
-setoption name Hash value 64
 isready
 position startpos
 go movetime 2000
 ```
 
-> **Important:** send `setoption name Hash value <MB>` before searching. The transposition table is only allocated when this option is set (see [Known limitations](#known-limitations)). GUIs normally send it for you if you set the Hash option in the engine configuration.
+The transposition table is allocated at start-up (16 MB). Use `setoption name Hash value <MB>` to change its size.
 
 ---
 
@@ -90,59 +86,44 @@ go movetime 2000
 
 ### Requirements
 
-- A C++17 compiler (GCC/`g++` is what the project is built and tested with).
-- A toolchain with `std::thread` support. On Linux/macOS pass `-pthread`. On Windows use a MinGW-w64/MSYS2 build with POSIX threads.
+- GCC (`g++`) or Clang with C++17 support. C++17 is required (the code uses structured bindings and `std::clamp`).
+- `std::thread` support. On Linux/macOS pass `-pthread`. On Windows use a MinGW-w64/MSYS2 build with POSIX threads.
 - Optionally, a UCI GUI such as [Cute Chess](https://cutechess.com/) or Arena.
-
-C++17 is required (the search uses structured bindings such as `auto [prevPiece, prevTo] = ...`).
 
 ### Source files to compile
 
-All engine sources live in `bitboards/`. Compile these 14 translation units together:
+All engine sources live in `bitboards/`. Compile these 15 translation units together:
 
 ```
-attacks.cpp  bitboards.cpp  board.cpp  magic.cpp  main.cpp  makeMove.cpp  movegen.cpp
-perft.cpp    zobrist.cpp    uci.cpp    search.cpp  evaluation.cpp  see.cpp  TT.cpp
+attacks.cpp  bitboards.cpp  board.cpp  magic.cpp  main.cpp  makeMove.cpp  movegen.cpp  perft.cpp
+zobrist.cpp  uci.cpp  search.cpp  evaluation.cpp  see.cpp  TT.cpp  benchmark.cpp
 ```
 
-Do **not** add `generateMagic_numbers.cpp` or `benchmark.cpp` to the engine build: the first defines its own `main()` and duplicate symbols (it is a separate tool, see [Regenerating magic numbers](#regenerating-magic-numbers)); the second is a helper that is not referenced by the UCI loop.
+Do **not** add `generateMagic_numbers.cpp`: it is a separate tool with its own `main()` (see [Regenerating magic numbers](#regenerating-magic-numbers)).
+
+### Linux / macOS
+
+```bash
+cd bitboards
+g++ -O3 -std=c++17 -pthread attacks.cpp bitboards.cpp board.cpp magic.cpp main.cpp makeMove.cpp movegen.cpp perft.cpp zobrist.cpp uci.cpp search.cpp evaluation.cpp see.cpp TT.cpp benchmark.cpp -o chess
+./chess
+```
 
 ### Windows (PowerShell)
 
 ```powershell
-cd path\to\chess-engine-cpp\bitboards
-g++ -O3 -std=c++17 attacks.cpp bitboards.cpp board.cpp magic.cpp main.cpp makeMove.cpp movegen.cpp perft.cpp zobrist.cpp uci.cpp search.cpp evaluation.cpp see.cpp TT.cpp -o chess.exe
+cd path\to\Axiom-chess-engine-cpp\bitboards
+g++ -O3 -std=c++17 -pthread attacks.cpp bitboards.cpp board.cpp magic.cpp main.cpp makeMove.cpp movegen.cpp perft.cpp zobrist.cpp uci.cpp search.cpp evaluation.cpp see.cpp TT.cpp benchmark.cpp -o chess.exe
 .\chess.exe
 ```
 
 If `g++` is not recognised, install MinGW-w64 (for example through MSYS2 or winlibs) and add its `bin` folder to `PATH`.
 
-### Linux / macOS
-
-`bitboards/main.cpp` includes `<windows.h>`, which does not exist on these platforms, and nothing in the file uses it. Delete that one line (or use the `main` below), then build with `-pthread`:
-
-```cpp
-// main.cpp (portable)
-#include "uci.h"
-#include <cstdio>
-int main() {
-    std::setvbuf(stdout, nullptr, _IONBF, 0); // unbuffered output for GUIs
-    initUCI();
-    return 0;
-}
-```
-
-```bash
-cd bitboards
-g++ -O3 -std=c++17 -pthread attacks.cpp bitboards.cpp board.cpp magic.cpp main.cpp makeMove.cpp movegen.cpp perft.cpp zobrist.cpp uci.cpp search.cpp evaluation.cpp see.cpp TT.cpp -o chess
-./chess
-```
-
 ### Build notes
 
-- `assert()` is used in `makeMove`/`unMakeMove` (ply bounds) and in the bit-scan helpers. They are active by default; add `-DNDEBUG` for a release build if you want them compiled out.
+- `assert()` guards the undo-stack bounds in `makeMove`/`unMakeMove` and the input of the bit-scan helpers. `-DNDEBUG` compiles these checks out, so an overflow would then corrupt memory instead of stopping the program.
 - `-march=native` is optional. The engine relies on `__builtin_popcountll`, `__builtin_ctzll` and `__builtin_bswap64`, which are GCC/Clang builtins, so MSVC is **not** supported without changes.
-- Startup initialisation (attack tables, magic tables, Zobrist keys, evaluation tables, LMR table) runs inside the `Board` constructor, so a fresh start takes only a moment.
+- Attack tables, magic tables, Zobrist keys, evaluation tables and the LMR table are built once, when the first `Board` is constructed.
 
 ---
 
@@ -154,18 +135,19 @@ UCI is a line-oriented text protocol: type one command per line. The engine read
 
 | Command | Behaviour |
 |---|---|
-| `uci` | Prints `id name`, `id author`, the three options below, then `uciok` |
+| `uci` | Prints `id name Axiom 1.0`, `id author Pratham Mahajan`, the three options below, then `uciok` |
 | `isready` | Replies `readyok` |
 | `ucinewgame` | Stops any search, resets to the start position, clears the transposition table and per-thread search state |
 | `position startpos [moves ...]` | Sets the start position, then applies the given moves |
-| `position fen <FEN> [moves ...]` | Loads a full FEN (all six fields), then applies the given moves |
+| `position fen <FEN> [moves ...]` | Loads a FEN (the full-move number is ignored), then applies the given moves |
 | `go ...` | Starts a search (see [Search limits](#search-limits)). The search runs on background threads, so the engine stays responsive to `stop` |
 | `stop` | Stops the search; the engine prints `bestmove` |
 | `ponderhit` | Switches a pondering search to normal time control |
-| `setoption name <Name> value <V>` | Sets `Threads` or `Hash` |
-| `quit` | Stops any running search and exits |
+| `setoption name <Name> value <V>` | Stops any search, then sets `Threads` or `Hash` |
+| `quit` | Stops any running search and exits. Closing standard input does the same |
+| `bench [depth]` | Runs perft from the current position (default depth 7) and prints the divide, nodes per second and node count |
 
-A `position` command also stops any search that is still running.
+`position` and `go` also stop any search that is still running.
 
 ### Options
 
@@ -183,17 +165,18 @@ A `position` command also stops any search that is still running.
 
 | Parameter | Meaning |
 |---|---|
-| `depth N` | Search to N plies. With no clock given, the time limit is effectively unlimited |
-| `movetime T` | Search for T milliseconds |
+| `depth N` | Search to N plies. With no clock given, there is no time limit |
+| `movetime T` | Search for T milliseconds (ends sooner only if depth 64 is reached) |
 | `wtime` / `btime` | Remaining clock time (ms) for White / Black |
 | `winc` / `binc` | Increment per move (ms) |
 | `movestogo N` | Moves until the next time control (default assumption: 30) |
-| `infinite` | Search until `stop` (depth capped at 64) |
+| `infinite` | Search until `stop`. Depth is capped at 64, and `bestmove` is held back until `stop` |
 | `ponder` | Start a pondering search (see [Pondering](#pondering)) |
+| `perft N` | Print the perft divide for depth N (1 or more). No search is started and no `bestmove` is sent |
 
 `go nodes`, `go mate`, and `searchmoves` are **not** implemented; unknown tokens are ignored.
 
-Priority order when several are given: `infinite` > `movetime` > `depth` (without clocks) > clocks (a `depth` given alongside clocks acts as an extra depth cap).
+Priority order when several are given: `perft` > `infinite` > `movetime` > `depth` (without clocks) > clocks (a `depth` given alongside clocks acts as an extra depth cap).
 
 ### Move notation
 
@@ -203,7 +186,7 @@ Moves use coordinate notation: `e2e4`, `g1f3`, `e7e8q` (promotion piece is a low
 
 ```
 > uci
-id name
+id name Axiom 1.0
 id author Pratham Mahajan
 option name Threads type spin default 1 min 1 max 256
 option name Hash type spin default 16 min 1 max 4096
@@ -214,11 +197,13 @@ uciok
 readyok
 > position startpos moves e2e4 e7e5
 > go movetime 1000
-info depth 12 score cp 37 nodes ... nps ... time ... pv d2d4 e5d4 g1f3 ...
+info depth 1 score cp ... nodes ... nps ... time ... pv ...
 ...
-bestmove d2d4 ponder e5d4
+bestmove g1f3
 > quit
 ```
+
+Depth, score and move depend on the hardware and time given.
 
 ### Search output
 
@@ -228,7 +213,7 @@ At the end of each completed iteration, thread 0 prints one `info` line:
 info depth <d> score <cp <n> | mate <n>> nodes <n> nps <n> time <ms> pv <moves...>
 ```
 
-Mate scores are reported as `mate N` (in moves), centipawn scores as `cp N`. The final line is `bestmove <move> [ponder <move>]`, where the ponder move is the second move of the principal variation when one exists.
+Mate scores are reported as `mate N` (in moves), centipawn scores as `cp N`. The final line is `bestmove <move> [ponder <move>]`, where the ponder move is the second move of the principal variation. It is left out when there is no legal second move belonging to the chosen best move.
 
 ---
 
@@ -236,17 +221,17 @@ Mate scores are reported as `mate N` (in moves), centipawn scores as `cp N`. The
 
 1. Build the engine and note the path to the executable (`chess.exe` / `chess`).
 2. In your GUI's engine manager, add a new engine, choose that executable, and select the **UCI** protocol.
-3. Open the engine options and set `Hash` (for example 64 or 128) and `Threads`. **Setting Hash explicitly matters** because the transposition table is not allocated otherwise.
+3. Optionally set `Hash` (for example 64 or 128) and `Threads` in the engine options.
 4. Start a game or analysis session.
 
-[Cute Chess](https://cutechess.com/) is particularly handy for engine-versus-engine testing. The repository's `.gitignore` already lists `cutechess-cli.exe` and engine binaries, which suggests match-testing builds against each other is part of the development workflow.
+[Cute Chess](https://cutechess.com/) is particularly handy for engine-versus-engine testing.
 
 ---
 
 ## Repository layout
 
 ```
-chess-engine-cpp/
+Axiom-chess-engine-cpp/
 ├── bitboards/                  ← the engine (everything you need to build and run)
 │   ├── main.cpp                program entry point → initUCI()
 │   ├── uci.h / uci.cpp         UCI parser, option handling, search launch, time budget
@@ -254,7 +239,7 @@ chess-engine-cpp/
 │   ├── evaluation.h / .cpp     tapered evaluation, pawn hash table, all eval terms
 │   ├── movegen.h / .cpp        legal move generation, check/pin detection, attack queries
 │   ├── makeMove.h / .cpp       make/unmake (incl. null move), pin helper
-│   ├── board.hpp / board.cpp   Board class, FEN loading, start-up initialisation
+│   ├── board.hpp / board.cpp   Board class, FEN loading, one-time initialisation
 │   ├── moves.h                 32-bit Move encoding and accessors
 │   ├── types.h                 enums (Piece, Color, Castling, GenType, TTFlag), Undo struct
 │   ├── bitboards.h / .cpp      Bitboard type, Square/File/Rank, bit helpers, printing
@@ -265,10 +250,9 @@ chess-engine-cpp/
 │   ├── TT.h / TT.cpp           transposition table
 │   ├── see.h / see.cpp         static exchange evaluation
 │   ├── perft.h / perft.cpp     perft and perft-divide
-│   ├── benchmark.h / .cpp      perft-based speed benchmark helper (bench)
+│   ├── benchmark.h / .cpp      perft-based speed benchmark (the `bench` command)
 │   └── generateMagic_numbers.cpp   standalone tool that generated magic_nums.h
-├── board.cpp, board.h, main.cpp,
-│   move.h, piece.h, promotion.h    legacy mailbox prototype (not part of the engine)
+├── mailbox/                    legacy mailbox prototype (not part of the engine)
 ├── .gitignore
 └── README.md
 ```
@@ -306,7 +290,7 @@ Defined in `board.hpp`. Squares are numbered **A1 = 0 … H8 = 63** (little-endi
 | `hash`, `pawnHash` | Incrementally updated Zobrist hashes (full position / pawns only) |
 | `ply`, `history[512]`, `moveHistory[512]`, `hashHistory[1024]` | Undo stack used by unmake and repetition detection |
 
-`loadFEN()` parses all six FEN fields (piece placement, side, castling, en passant, half-move clock, full-move number) and recomputes both hashes. `toFEN()` currently serialises the **piece-placement field only**. The `Board` is a plain value type (≈31 KB) and is deep-copied for each search thread.
+`loadFEN()` reads piece placement, side to move, castling rights, en-passant square and half-move clock, and computes both hashes. The full-move number is ignored. `toFEN()` serialises the **piece-placement field only**. The `Board` is a plain value type (≈31 KB) and is deep-copied for each search thread.
 
 ### Move encoding
 
@@ -345,7 +329,7 @@ Queries are single table lookups: `getRookAttacks(sq, occ)` and `getBishopAttack
 
 1. **Checkers and pins** (`generateCheckersAndPins`): finds all pieces giving check to the side-to-move's king, builds a `checkMask` (all squares if not in check; the checker plus the ray between if single check; empty if double check), and computes the `pinned` set with a `pinRay[sq]` for each pinned piece.
 2. **Double check:** only king moves are generated.
-3. **Piece generators** are templated on `GenType` (`ALL`, `CAPTURES`, `QUITE`) so quiescence search can ask for captures only without wasted work:
+3. **Piece generators** are templated on `GenType` (`ALL`, `CAPTURES`, `QUITE`) so quiescence search can ask for captures only. Castling and non-capture promotions belong to the quiet group.
    - *Pawns:* single/double pushes, captures, en passant, and promotions to knight, bishop, rook and queen (including capture-promotions). En passant additionally tests whether removing both pawns exposes the king to a rook/bishop/queen along a rank or diagonal.
    - *Knights / sliders:* masked by `checkMask` and restricted to the pin ray when pinned (a pinned knight cannot move).
    - *King:* destination squares are tested with `isSquareAttacked` using an occupancy that has the king removed from its origin (so the king cannot "hide" behind itself on a slider's ray). Castling checks rights, empty squares between king and rook, that the king is not in check, and that the squares it crosses/lands on are not attacked.
@@ -369,13 +353,13 @@ Helpers: `isSquareAttacked`, `isInCheck`, `hasNonePawnPieces` (used to avoid nul
 
 - `TTEntry` (32 bytes): key, best move, depth, score, bound flag (`EXACT`, `LOWERBOUND`, `UPPERBOUND`), valid bit.
 - Size is chosen from the `Hash` option in MB (clamped to 1-4096), rounded **down** to a power of two entries so indexing is `hash & (size - 1)`.
-- **Replacement:** an existing entry is kept only if it is deeper than the new one; otherwise it is overwritten.
+- **Replacement:** an entry is kept only if it is for the same position and deeper than the new one; otherwise it is overwritten.
 - **Mate scores** are normalised on store/probe (`scoreToTT` / `scoreFromTT`) so a mate found at one ply distance is valid at another.
-- The table is cleared on `ucinewgame` and whenever it is resized. It is shared by all search threads.
+- The table is kept from one move to the next. It is cleared on `ucinewgame` and when it is resized, and is shared by all search threads.
 
 ### Static exchange evaluation (SEE)
 
-`see.cpp` evaluates a capture sequence on one square without making moves. It uses the iterative "swap list" algorithm: repeatedly add the least valuable attacker for the side to move, update the occupancy (which uncovers x-ray sliders behind captured/moving pieces), and at the end negamax the gain list backwards. Handles en-passant removal and avoids capturing with the king into a defended square.
+`see.cpp` evaluates a capture sequence on one square without making moves. It uses the iterative "swap list" algorithm: repeatedly add the least valuable attacker for the side to move, update the occupancy (which uncovers x-ray sliders behind captured/moving pieces), and at the end negamax the gain list backwards. Handles en-passant removal and avoids capturing with the king into a defended square. A quiet move starts with a gain of zero. Promotion value is not counted.
 
 Values: pawn 100, knight 320, bishop 330, rook 500, queen 900, king 0 (`SEE_VALUE[]`). `seeGE(board, move, threshold)` is the convenience predicate used throughout the search.
 
@@ -387,23 +371,23 @@ Implemented in `search.cpp`. Scores are in centipawns from the side to move's pe
 
 - **Iterative deepening** with **aspiration windows**: starts at ±25 cp around the previous score and doubles the failing side's window on a fail-low/fail-high.
 - **Principal-variation search (PVS):** first move with a full window, the rest with a null window and re-search if they beat alpha.
-- **Quiescence search:** stand-pat, captures only (all legal moves when in check), delta-style pruning (`standPat + captureValue + 200 < alpha`), and skipping captures with negative SEE.
+- **Quiescence search:** stand-pat, captures only, including capture-promotions (all legal moves when in check), delta-style pruning (`standPat + captureValue + 200 < alpha`), and skipping captures with negative SEE. Non-capture promotions are not searched here.
 - **Triangular PV table** for reporting the principal variation.
 - **Mate-distance pruning** to tighten the window around known mate distances.
 - **TT cutoffs** for `EXACT` / bound entries with sufficient depth (never at the root).
 
 **Draw detection**
 
-- *Repetition:* a position whose hash already occurred earlier in the current reversible-move window is scored as a draw.
+- *Repetition:* a position that already occurred once since the last capture or pawn move, in the game history or the search line, is scored as a draw.
 - *Fifty-move rule:* half-move clock ≥ 100.
-- *Insufficient material:* K vs K, K+minor vs K, and K+B vs K+B intended for same-coloured bishops (note the bishop-colour test has a bug, see [Known limitations](#known-limitations), item 1).
+- *Insufficient material:* K vs K, K+minor vs K, and K+B vs K+B with same-coloured bishops. This is not applied at the root, so the engine still returns a move.
 
-**Pruning, reductions and extensions** (all gated off in PV nodes and/or when in check where appropriate)
+**Pruning, reductions and extensions** (conditions are listed per technique; reverse futility and null-move pruning also run in PV nodes below the root)
 
 | Technique | Conditions and parameters |
 |---|---|
 | **Check extension** | +1 ply when in check |
-| **Singular extension** | depth ≥ 8, TT entry with depth ≥ depth-3 and non-upper-bound, non-mate score. Re-searches the node *excluding* the TT move at depth `(depth-1)/2` with `sBeta = ttScore - 2*depth`; if everything else fails low the TT move is extended by 1, and if `sBeta ≥ beta` it cuts off immediately |
+| **Singular extension** (currently inactive) | depth ≥ 8, TT entry with depth ≥ depth-3 and non-upper-bound, non-mate score. Searches the node excluding the TT move with `sBeta = ttScore - 2*depth`. The excluded search can cut off on that same TT entry, so the extension is not triggered |
 | **Internal iterative reduction** | depth ≥ 4, no TT entry, not in check → depth − 1 |
 | **ProbCut** | depth ≥ 5, non-PV, not in check; tries captures that pass SEE against `beta + 150` with a depth − 4 search |
 | **Reverse futility pruning** | depth ≤ 6; margin `120*depth`, +30 if not improving |
@@ -417,7 +401,7 @@ Implemented in `search.cpp`. Scores are in centipawns from the side to move's pe
 
 Moves exempt from quiet pruning: the TT move, killers, the counter-move, and moves with strong history (> 4000).
 
-**Static-eval correction history.** A table indexed by side to move and the low bits of the pawn hash (`2 × 16384` entries) learns the average error between the static eval and the search result, and adds it back (`eval + corr/256`) to the static evaluation used for pruning decisions. It is updated at the end of non-check nodes whose best move is not a promotion.
+**Static-eval correction history.** A table indexed by side to move and the low bits of the pawn hash (`2 × 16384` entries) learns the average error between the static eval and the search result, and adds it back (`eval + corr/256`) to the static evaluation used for pruning decisions. It is updated at the end of non-check nodes whose best move is not a promotion. Pawn captures update the pawn hash, so they select a different entry.
 
 ### Move ordering and history heuristics
 
@@ -444,25 +428,27 @@ budget = remaining / movestogo (default 30)  +  0.8 × increment
 budget = min(2 × budget, 0.8 × remaining)          (never below 10 ms)
 ```
 
-`movetime` uses the given time exactly, `depth` alone searches without a clock, and `infinite` searches until stopped.
+This budget is the hard limit.
 
-On top of that, after every completed iteration thread 0 recomputes a **soft limit** (`computeSoftLimit`) as the base budget multiplied by:
+`movetime` uses the given time as the limit and skips the soft-limit and easy-move checks. `depth` alone and `infinite` search without a clock.
+
+For clock-based searches, after every completed iteration thread 0 recomputes a **soft limit** (`computeSoftLimit`) as the base budget multiplied by:
 
 - a **stability factor** (1.5 → 0.75) depending on how many iterations in a row the best move has stayed the same,
-- a **score-trend factor** (spends more when the score drops, slightly more when it jumps up),
-- a **node-share factor** (spends less when the best move consumed most of the iteration's nodes),
+- a **score-trend factor** (higher when the score drops, slightly higher when it jumps up),
+- a **node-share factor** (lower when the best move consumed most of the iteration's nodes),
 
-clamped between 40% of the base budget and the hard limit. The search also stops early on an **"easy move"** (depth ≥ 6, best move stable for ≥ 4 iterations, best move ahead of the second-best by > 50 cp, and ≥ 50% of the base budget used). The hard limit is polled inside the search every 2048 nodes by thread 0.
+clamped between 40% of the base budget and the hard limit. Because the hard limit equals the base budget, the factors can shorten a move but not lengthen it. The search also stops early on an **"easy move"** (depth ≥ 6, best move stable for ≥ 4 iterations, best move ahead of the second-best by > 50 cp, and ≥ 50% of the base budget used). The hard limit is polled inside the search every 2048 nodes by thread 0. No move-overhead margin is reserved.
 
 ### Multithreading
 
-`Threads` (1-256) starts that many search threads in a **Lazy-SMP style**: each thread owns a deep copy of the board and its own killers, history tables, continuation/capture/correction history, counter-moves, PV table and pawn hash table, and all threads run the same iterative-deepening loop while **sharing the transposition table**, which is how they help each other. There is no explicit work splitting.
+`Threads` (clamped to 1-256) starts that many search threads in a **Lazy-SMP style**: each thread owns a deep copy of the board and its own killers, history tables, continuation/capture/correction history, counter-moves, PV table and pawn hash table, and all threads run the same iterative-deepening loop while **sharing the transposition table**, which is how they help each other. There is no explicit work splitting.
 
 Thread 0 owns time management and prints `info` lines. When all threads finish, the result from the thread with the greatest completed depth (ties broken by score) is reported as `bestmove`.
 
 ### Pondering
 
-The engine declares the `Ponder` option and implements the UCI plumbing: `go ponder` marks the search as pondering (thread 0 does not enforce the hard time limit while pondering), `ponderhit` converts it to a normal search, and `bestmove` carries a `ponder` move taken from the PV. Pondering is functional at a basic level but not fully hardened; see [Known limitations](#known-limitations) before enabling it in tournament play.
+`go ponder` starts a search that ignores the time limits and does not send `bestmove` until `ponderhit` or `stop`. `ponderhit` turns it into a normal timed search, with elapsed time counted from the `go ponder` command. `bestmove` carries a `ponder` move taken from the principal variation when a legal one is available.
 
 ### Evaluation
 
@@ -480,9 +466,9 @@ score  = (phase × mg + (24 − phase) × eg) / 24
 | **Tempo** | +15 mg / +5 eg for the side to move |
 | **Bishop pair** | +20 mg / +40 eg |
 | **Mobility** | Per-piece lookup tables (knight, bishop, rook, queen) counting reachable squares that are not occupied by own pieces and not attacked by enemy pawns; separate mg/eg tables |
-| **Passed pawns** | Bonus by relative rank: mg `10, 20, 40, 70, 120`, eg `20, 40, 70, 120, 200` (cached) |
+| **Passed pawns** | Bonus for pawns on relative ranks 3 to 7: mg `10, 20, 40, 70, 120`, eg `20, 40, 70, 120, 200` (cached) |
 | **Passed-pawn king distance** | Endgame: −4 per square of own-king distance and +6 per square of enemy-king distance to the promotion square (kept outside the pawn cache because it depends on king squares) |
-| **Isolated / doubled pawns** | Isolated −15 mg / −8 eg; doubled −12 mg / −15 eg per extra pawn on the file |
+| **Isolated / doubled pawns** | Isolated −15 mg / −8 eg; doubled −12 mg / −15 eg, charged to every pawn for each other friendly pawn on its file |
 | **Backward pawns** | −10 mg / −6 eg |
 | **Connected / protected pawns** | Connected +10 / +8; protected (defended by a pawn) +20 / +40 |
 | **Pawn hash table** | All pawn-only terms above are cached in a per-thread table of 65,536 entries keyed by the pawn hash |
@@ -491,8 +477,8 @@ score  = (phase × mg + (24 − phase) × eg) / 24
 | **King file safety** | −25 mg for an open file and −12 mg for a semi-open file next to the king |
 | **Pawn storm** | Penalty growing with how advanced enemy pawns are on the king's files (up to −40 mg) |
 | **Virtual mobility** | −3 mg per square a queen would attack from the king's square (exposed king) |
-| **Rooks** | Open file +25 mg, semi-open +12 mg; rook on the 7th rank +15 mg / +25 eg when the enemy king is on its back rank or an enemy pawn sits on the rook's file on that rank |
-| **Threats** | Pawn attacks on enemy pieces (+18 mg / +12 eg each); minor-piece attacks on rooks/queens (about +30 to +45 mg); rook attacks on the queen (+35 mg / +40 eg) |
+| **Rooks** | Open file +25 mg, semi-open +12 mg; rook on the 7th rank +15 mg / +25 eg when the enemy king is on its back rank |
+| **Threats** | Pawn attacks on enemy pieces (+18 mg / +12 eg each); minor-piece attacks on rooks (+30 / +35) and queens (+45 / +50); rook attacks on the queen (+35 / +40) |
 | **Outposts** | Knight +25 mg / +15 eg, bishop +15 / +10 on supported squares that enemy pawns can no longer challenge |
 | **Bad bishop** | −3 mg / −5 eg per own pawn on the bishop's colour |
 | **Space** | +2 mg per safe, controlled square in the enemy half |
@@ -507,22 +493,14 @@ Evaluation constants live in `evaluation.h` (tables) and `evaluation.cpp` (the `
 
 ### Perft (move-generator correctness)
 
-`perft.cpp` provides `perft(board, depth)` (bulk-counts leaf nodes at depth 1) and `perftRoot(board, depth)` which prints a **divide** (per-root-move node counts) followed by the total. Perft is not exposed as a UCI command, so call it from a tiny driver:
+`perft.cpp` provides `perft(board, depth)` (bulk-counts leaf nodes at depth 1) and `perftRoot(board, depth)`, which prints a **divide** (per-root-move node counts) followed by the total. From the engine:
 
-```cpp
-// perft_driver.cpp
-#include "board.hpp"
-#include "perft.h"
-int main() {
-    Board b;
-    b.loadFEN("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
-    perftRoot(b, 4);   // prints divide + "Nodes: 4085603"
-}
+```
+position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1
+go perft 4
 ```
 
-```bash
-g++ -O3 -std=c++17 -pthread perft_driver.cpp attacks.cpp bitboards.cpp board.cpp magic.cpp makeMove.cpp movegen.cpp perft.cpp zobrist.cpp uci.cpp search.cpp evaluation.cpp see.cpp TT.cpp -o perft_test
-```
+The last line is `Nodes: 4085603`. The divide omits the promotion letter, so the four promotion moves of a pawn print alike.
 
 **Verified results.** The move generator reproduces the reference node counts for the standard perft suite positions:
 
@@ -539,7 +517,7 @@ These exercise castling, en passant, promotions (including under-promotion), pin
 
 ### Speed benchmark
 
-`benchmark.cpp` defines `bench(Board&)`, which runs perft to depth 7 from the given position and prints nodes and nodes per second. It is not wired into the UCI loop; call it from your own driver (as above) when you want a raw move-generation speed figure. Speed depends heavily on hardware and compiler flags, so compare builds on the same machine.
+`bench [depth]` runs perft from the current position (default depth 7) and prints nodes and nodes per second. It measures move-generation speed, not search speed. Results depend on hardware and compiler flags, so compare builds on the same machine.
 
 ### Engine testing workflow
 
@@ -564,25 +542,29 @@ The tool prints the two arrays to standard output; paste them into `magic_nums.h
 
 ---
 
-## Legacy prototype (repository root)
+## Legacy prototype (`mailbox/`)
 
-`board.cpp`, `board.h`, `main.cpp`, `move.h`, `piece.h` and `promotion.h` in the repository root are an **earlier, mailbox-based prototype** (integer square array, `std::vector` move lists, a separate `Piece` namespace and `Move` class, a simple pin/checker model) with `perft` and `divide`. It is kept for history and is **not** used by the engine; its `main.cpp` runs a perft divide on the Kiwipete position. The engine proper lives entirely in `bitboards/`. To build the prototype separately: `g++ -O2 -std=c++17 main.cpp board.cpp -o legacy`.
+The files in `mailbox/` are an **earlier, mailbox-based prototype**. It is kept for history and is **not** used by the engine; its `main.cpp` runs a perft divide on the Kiwipete position. To build it separately:
+
+```bash
+cd mailbox
+g++ -O2 -std=c++17 main.cpp board.cpp -o legacy
+```
 
 ---
 
 ## Known limitations
 
-These come from reading the code and testing the build; they are listed so you know what to expect and what to improve next.
 
-
-1. **Unsupported `go` parameters:** `nodes`, `mate`, `searchmoves`. Unsupported UCI commands: `debug`, `register`, and no `d`/`perft`/`bench` helpers.
-2. **Pondering is basic.** The per-iteration soft-limit/easy-move checks in `threadLoop` are not gated on `isPondering`, so a ponder search can stop on its own before `ponderhit`/`stop`; and the `ponder` flag parsed from `go` is never reset to `false` afterwards. Treat pondering as experimental.
-3. **Shared transposition table without synchronisation.** With `Threads > 1`, threads read and write `TTEntry` records without atomics or locks (a common Lazy-SMP trade-off, but a data race in the C++ sense and a possible source of rare torn entries).
-4. **Quit cleanly.** If standard input is closed while a search thread is still running (for example piping commands without a final `quit`), the process aborts with `terminate called without an active exception`. Always finish a scripted session with `quit` (after the search has had time to finish, or after `stop`).
-5. **Initial board hash.** The `Board` constructor loads the start position before the Zobrist keys are initialised, so the very first (pre-`position`) hash is not meaningful. `position` and `ucinewgame` reload the board and compute correct hashes, so GUIs are unaffected. Send `position` (or `ucinewgame`) before `go`.
-6. **Platform:** `main.cpp` includes `<windows.h>` and the code uses GCC/Clang builtins, so the supported toolchain is GCC (or Clang) on any OS after removing the `windows.h` include.
-7. **Limits:** games are limited to 511 plies by the history arrays; search depth is capped at 64 for `infinite`/`movetime`; maximum search ply is 128.
-8. **Not implemented (yet):** opening book, endgame tablebases, NNUE, `MultiPV`, `UCI_Chess960`, `go searchmoves`.
+1. **Time safety.** No move-overhead margin is reserved, so the engine can lose on time at very fast controls or with a slow GUI link. The soft limit cannot extend a move beyond the base budget.
+2. **Invalid input is not validated.** A non-numeric value such as `setoption name Hash value abc`, or a malformed FEN, can crash the engine.
+3. **Game length.** The undo stack holds 511 plies. It restarts after each capture or pawn move in a `position ... moves` list, so only a very long run without either can overflow it.
+4. **Shared transposition table without synchronisation.** With `Threads > 1`, threads read and write entries without atomics or locks (a common Lazy-SMP trade-off, but a data race in C++ terms and a possible source of torn entries).
+5. **Search gaps.** Quiescence does not search non-capture promotions. The `nodes` count in `info` lines is for thread 0 only.
+6. **Unsupported:** `go nodes`, `go mate`, `go searchmoves`, `debug`, `register`, `MultiPV`, `UCI_Chess960`.
+7. **Not implemented:** opening book, endgame tablebases, NNUE.
+8. **Limits:** maximum search ply is 128. A `go depth` value is not capped, and 128 or more writes past an internal array, so stay below that.
+9. **Compiler:** GCC or Clang only.
 
 ---
 
@@ -590,15 +572,15 @@ These come from reading the code and testing the build; they are listed so you k
 
 **`g++` is not recognised.** Install a GCC toolchain (MinGW-w64/MSYS2/winlibs on Windows, `build-essential` on Debian/Ubuntu, Xcode command-line tools on macOS) and make sure its `bin` directory is on `PATH`. Verify with `g++ --version`.
 
-**`fatal error: windows.h: No such file or directory`.** You are building on Linux/macOS. Remove `#include<windows.h>` from `bitboards/main.cpp` (see [Building](#linux--macos)).
+**Undefined reference to `bench`.** Add `benchmark.cpp` to the build.
 
-**Undefined reference to `pthread_create` / `std::thread` errors.** Add `-pthread` (Linux/macOS), or use a MinGW-w64 toolchain with POSIX threads on Windows.
+**Undefined reference to `pthread_create` / `std::thread` errors.** Add `-pthread`, or use a MinGW-w64 toolchain with POSIX threads on Windows.
 
-**`multiple definition of main`, `random64`, `state`, ...** You included `generateMagic_numbers.cpp` in the engine build. Compile only the 14 files listed in [Building](#source-files-to-compile).
+**`multiple definition of main`.** You included `generateMagic_numbers.cpp` in the engine build. Compile only the 15 files listed in [Building](#source-files-to-compile).
 
-**The engine plays weakly or searches only shallow depths.** Make sure `Hash` has been set (see [Known limitations](#known-limitations), item 2) and that the GUI is giving the engine realistic time.
+**A scripted search ends too early.** `quit` and end of input stop the search immediately. Wait for `bestmove` before sending them.
 
-**The GUI cannot talk to the engine.** Launch the executable by hand and type `uci`; you should see the option list and `uciok`. Protocol output must stay on standard output, and nothing else should be printed to it.
+**The GUI cannot talk to the engine.** Launch the executable by hand and type `uci`; you should see the option list and `uciok`.
 
 **The engine ignores `Threads`.** Confirm the GUI sends `setoption name Threads value N`; the option name is case-sensitive.
 

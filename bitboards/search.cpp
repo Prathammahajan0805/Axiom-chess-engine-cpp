@@ -338,7 +338,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         }
     }
 
-    if (entry) {
+    if (entry && !excludedMove.moveInfo) { {
         ttMove = entry->bestMove;
         if (entry->depth >= depth && ply != 0) {
             if (entry->flag == EXACT) return scoreFromTT(entry->score, ply);
