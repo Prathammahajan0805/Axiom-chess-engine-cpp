@@ -94,8 +94,8 @@ void clearKillers(SearchThread &ctx) {
 }
 
 void initSearchThread(SearchThread &ctx, const Board &board) {
-    ctx.board = board; // deep copy Board is a value type, see board.h
-    ctx.pht = PawnHashTable{}; // fresh per-thread pawn hash table for this search
+    ctx.board = board; //thanks to copy constructor
+    ctx.pht = PawnHashTable{}; // fresh per thread pawn hash table for this search
 
     ctx.historyHeuristic = {};
     ctx.contHistory = {};
@@ -580,6 +580,7 @@ void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth) {
         int alpha = score - alphaWindow;
         int beta = score + betaWindow;
 
+        //search from small to progressilvely widening the window to avoid searching a long window from start
         while (true) {
             ctx.rootBestScore = -INF;
             ctx.rootSecondBestScore = -INF;
@@ -601,10 +602,12 @@ void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth) {
 
         if (shared.stopSearch.load(std::memory_order_relaxed)) break;
 
+        //get best move from the pv table
         ctx.bestMove = ctx.pvTable[0][0];
         ctx.lastScore = score;
         ctx.completedDepth = depth;
 
+        //calculate how many times this move was seen continously
         if (ctx.bestMove.moveInfo == ctx.prevBestMove.moveInfo) {
             ctx.bestMoveStability = std::min(ctx.bestMoveStability + 1, 10);
         } else {
@@ -614,6 +617,7 @@ void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth) {
         ctx.scoreHistory[depth] = ctx.lastScore;
         ctx.rootTotalNodes = ctx.nodes - nodesAtIterationStart;
 
+        //if main search thread output the curr move
         if (ctx.id == 0) {
             shared.softLimitMs.store(computeSoftLimit(ctx, shared, depth), std::memory_order_relaxed);
 
@@ -660,7 +664,7 @@ void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth) {
     }
 }
 
-
+//get the best move from all threads by default main but if anyone has higher depth switvh to that
 SearchThread &pickBestThread(std::vector<SearchThread> &contexts) {
     SearchThread *best = &contexts[0];
     for (auto &c : contexts) {

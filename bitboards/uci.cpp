@@ -55,6 +55,7 @@ void joinSearch(){
 // launch worker threads if any + main thread
 void launchSearch(int depth, uint64_t timeMs, Board& board){
     joinSearch();
+    //init the shared state
     shared.stopFlag.store(false);
     shared.stopSearch.store(false);
     shared.startTime = std::chrono::steady_clock::now();
@@ -62,9 +63,10 @@ void launchSearch(int depth, uint64_t timeMs, Board& board){
     shared.optimalTimeMs = timeMs;
     shared.softLimitMs.store((int64_t)timeMs);
 
-    Board boardSnapshot = board;
+    Board boardSnapshot = board;//copy of board for thread
     int depthCopy = depth;
 
+    //thread that launches all threads
     dispatcherThread = std::thread([boardSnapshot, depthCopy](){
         threadContexts.clear();
         threadContexts.resize(numThreads);
