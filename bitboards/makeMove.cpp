@@ -70,6 +70,9 @@ void makeMove(Board &board,Move &move){
         }
         board.occupied ^= (1ULL<<to);
         board.hash ^= randomForZobrist[getCapturedPiece(move)][to];
+        if(getCapturedPiece(move)==WP || getCapturedPiece(move)==BP){
+            board.pawnHash ^= randomForZobrist[getCapturedPiece(move)][to];
+        }
         switch(to) {
             case A1:
                 board.castlingRights &= ~WHITE_QUEENSIDE;
@@ -226,9 +229,6 @@ void unMakeMove(Board &board){
         }
         board.occupied ^= (1ULL<<to);
         board.pieceOn[to]=(Piece) getCapturedPiece(move);
-        if(getCapturedPiece(move)==WP || getCapturedPiece(move)==BP){
-            board.pawnHash ^= randomForZobrist[getCapturedPiece(move)][to];
-        }
     }
 
     //promotion

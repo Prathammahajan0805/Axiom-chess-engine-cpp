@@ -41,7 +41,7 @@ int see(const Board& board, const Move& move) {
     int depth = 0;
 
     //get initial attacker see val
-    gain[0] = SEE_VALUE[captured];
+    gain[0] = isCapture(move) ? SEE_VALUE[captured] : 0;
 
     //make temp occ board
     Bitboard occ = board.occupied;

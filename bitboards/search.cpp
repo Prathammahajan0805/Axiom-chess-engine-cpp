@@ -274,7 +274,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
     if (ply >= MAX_PLY - 1) return eval(board, ctx.pht);
     if (checkTime(ctx, shared) ||
         (ply > 0 && (isRepetition(board) || board.halfMoveClock >= 100)) ||
-        isInsufficientMaterial(board))
+        (ply > 0 && isInsufficientMaterial(board)))
         return 0;
 
     alpha = std::max(alpha, -MATE_SCORE + ply);
@@ -619,6 +619,7 @@ void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth) {
 
         //if main search thread output the curr move
         if (ctx.id == 0) {
+            const bool useSoft = shared.useSoftLimit && !shared.isPondering.load();
             shared.softLimitMs.store(computeSoftLimit(ctx, shared, depth), std::memory_order_relaxed);
 
             auto now = std::chrono::steady_clock::now();
@@ -652,10 +653,10 @@ void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth) {
             bool easyMove = depth >= 6 && ctx.bestMoveStability >= 4 &&
                              (ctx.rootBestScore - ctx.rootSecondBestScore) > 50;
 
-            if (elapsedMs >= shared.softLimitMs.load(std::memory_order_relaxed)) {
+            if (useSoft && elapsedMs >= shared.softLimitMs.load(std::memory_order_relaxed)) {
                 shared.stopSearch.store(true, std::memory_order_relaxed);
             }
-            if (easyMove && elapsedMs >= shared.optimalTimeMs * 0.5) {
+            if (useSoft && easyMove && elapsedMs >= shared.optimalTimeMs * 0.5) {
                 shared.stopSearch.store(true, std::memory_order_relaxed);
             }
         }

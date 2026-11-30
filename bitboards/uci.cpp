@@ -9,6 +9,7 @@
 #include"benchmark.h"
 
 #include "types.h"
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <cmath>
@@ -52,11 +53,17 @@ void joinSearch(){
     if(dispatcherThread.joinable()) dispatcherThread.join();
 }
 
+// stop any running search, then wait for its bestmove
+static void stopSearchAndJoin(){
+    shared.isPondering.store(false);
+    shared.stopSearch.store(true);
+    joinSearch();
+}
+
 // launch worker threads if any + main thread
 void launchSearch(int depth, uint64_t timeMs, Board& board){
     joinSearch();
     //init the shared state
-    shared.stopFlag.store(false);
     shared.stopSearch.store(false);
     shared.startTime = std::chrono::steady_clock::now();
     shared.timeLimitMs = timeMs;
@@ -84,11 +91,22 @@ void launchSearch(int depth, uint64_t timeMs, Board& board){
             if (w.joinable()) w.join();
         }
 
+        // UCI: no bestmove during 'go infinite' / 'go ponder' until stop or ponderhit
+        while ((shared.infinite || shared.isPondering.load()) && !shared.stopSearch.load())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
         SearchThread& best = pickBestThread(threadContexts);
 
         std::string output = "bestmove " + moveToUci(best.bestMove);
-        if (best.pvLength[0] >= 2){
-            output += " ponder " + moveToUci(best.pvTable[0][1]);
+        // the PV may belong to an aborted iteration, so check it before using it
+        if (best.pvLength[0] >= 2 && best.pvTable[0][0].moveInfo == best.bestMove.moveInfo){
+            Board after = boardSnapshot;
+            Move first = best.bestMove;
+            makeMove(after, first);
+            MoveList replies = generateMoves<ALL>(after);
+            for (int i = 0; i < replies.count; i++)
+                if (replies.moves[i].moveInfo == best.pvTable[0][1].moveInfo)
+                    output += " ponder " + moveToUci(replies.moves[i]);
         }
         std::cout << output << std::endl;
     });
@@ -168,6 +186,7 @@ void computeSearchBudget(const GoParams& p, Color side, int& depthOut, int64_t& 
 
 GoParams parseGo(const std::vector<std::string>& tokens) {
     p = GoParams();
+    ponder = false;
     for (size_t i = 1; i < tokens.size(); i++) {
         if (tokens[i] == "depth" && i + 1 < tokens.size())      p.depth = stoi(tokens[++i]);
         else if (tokens[i] == "movetime" && i + 1 < tokens.size())p.movetime = stoll(tokens[++i]);
@@ -186,7 +205,7 @@ GoParams parseGo(const std::vector<std::string>& tokens) {
 //position [fen <fenstring>] [startpos] moves <move1>...<moven>
 void applyPositionCommand(const vector<string>& tokens, Board& board){
     size_t ind=1;
-    if(ind>tokens.size()) return;
+    if(ind>=tokens.size()) return;
     if(tokens[ind]=="startpos"){
         board.loadFEN(STARTPOS_FEN);
         ind++;
@@ -208,6 +227,8 @@ void applyPositionCommand(const vector<string>& tokens, Board& board){
             Move m = uciToMove(tokens[ind], board);
             if (m.moveInfo == 0) break;
             makeMove(board, m);
+            // nothing before an irreversible move can repeat: keep the undo stack short
+            if (board.halfMoveClock == 0) board.ply = 0;
         }
     }
 }
@@ -228,11 +249,11 @@ void applySetOption(const vector<string>& tokens){
     if (valueIdx == 0) return;
 
     if (name == "Threads"){
-        joinSearch();
+        stopSearchAndJoin();
         int n = stoi(tokens[valueIdx]);
-        numThreads = std::max(1, n);
+        numThreads = std::clamp(n, 1, 256);
     } else if (name == "Hash"){
-        joinSearch();
+        stopSearchAndJoin();
         int mb = stoi(tokens[valueIdx]);
         resizeTT(mb);
     }
@@ -247,7 +268,7 @@ void initUCI(){
         if(tokens.empty()) continue;
         const string cmd=tokens.front();
         if(cmd=="uci"){
-            cout << "id name \n";
+            cout << "id name Axiom 1.0\n";
             cout << "id author Pratham Mahajan\n";
             cout << "option name Threads type spin default 1 min 1 max 256\n";
             cout << "option name Hash type spin default 16 min 1 max 4096\n";
@@ -258,19 +279,19 @@ void initUCI(){
             cout<<"readyok"<<endl;
         }
         else if(cmd=="ucinewgame"){
-            shared.stopFlag.store(true);
-            joinSearch();
+            stopSearchAndJoin();
             board.loadFEN(STARTPOS_FEN);
             clearTT();
             threadContexts.clear();
         }else if(cmd=="position"){
-            shared.stopFlag.store(true);
-            shared.stopSearch.store(true);
-            joinSearch();
+            stopSearchAndJoin();
             applyPositionCommand(tokens,board);
         }else if(cmd=="go"){
-            joinSearch();
+            stopSearchAndJoin();
             p=parseGo(tokens);
+            if(p.perft){ perftRoot(board, p.depth); continue; }
+            shared.infinite = p.infinite;
+            shared.useSoftLimit = p.movetime < 0;
             int depth;
             int64_t timeMs;
             computeSearchBudget(p,Color(board.sideToMove), depth, timeMs,board);
@@ -281,13 +302,9 @@ void initUCI(){
             applySetOption(tokens);
         }
         else if(cmd=="stop"){
-            shared.stopSearch.store(true);
-            shared.stopFlag.store(true);
-            joinSearch();
+            stopSearchAndJoin();
         }
         else if(cmd=="quit"){
-            shared.stopFlag.store(true);
-            joinSearch();
             break;
         }else if(cmd=="ponderhit"){
             shared.isPondering.store(false);
@@ -300,4 +317,5 @@ void initUCI(){
             bench(board,benchDepth);
         }
     }
+    stopSearchAndJoin(); // also covers stdin closing without 'quit'
 }

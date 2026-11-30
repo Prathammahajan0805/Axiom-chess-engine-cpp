@@ -6,6 +6,7 @@
 #include "zobrist.h"
 #include"evaluation.h"
 #include<sstream>
+#include<mutex>
 #include"TT.h"
 using namespace std;
 
@@ -51,9 +52,9 @@ void Board::loadFEN(const string& fen) {
         std::string sidePart;
         std::string castlePart;
         std::string epPart;
-        int halfmove, fullmove;
+        int halfmove = 0;
 
-        ss >> boardPart >> sidePart >> castlePart >> epPart >> halfmove >> fullmove;
+        ss >> boardPart >> sidePart >> castlePart >> epPart;
 
         // ---------------- Piece placement ----------------
 
@@ -124,7 +125,6 @@ void Board::loadFEN(const string& fen) {
             hash^=randomForEnPassant[epfile];
         }
         if(!(ss >> halfmove)) halfmove = 0;
-        if(!(ss >> fullmove)) fullmove = 1;
         if(halfmove < 0) halfmove = 0;
         halfMoveClock = halfmove;
         updateOccupancies();
@@ -188,20 +188,19 @@ string Board::toFEN() const {
         return fen;
 }
 Board::Board(){
-    pieceOn.fill(NO_PIECE);
-    hash=pawnHash=0ULL;
-    halfMoveClock=0;
-    
+    // global tables are built exactly once, before the first FEN is hashed
+    static std::once_flag initFlag;
+    std::call_once(initFlag, []{
+        initLeaperAttacks();
+        initLineBetween();
+        initAllSliderAttacks();
+        initShifts();
+        initZobrist();
+        initEval();
+        initSplats();
+        initPassedPawnsMask();
+        initFileMasks();
+        initLMR();
+    });
     loadFEN(startingFen);
-    initLeaperAttacks();
-    initLineBetween();
-    initAllSliderAttacks();
-    initShifts();
-    initZobrist();
-    initEval();
-    initSplats();
-    initPassedPawnsMask();
-    initFileMasks();
-    initSearch();
-    initLMR();
 }

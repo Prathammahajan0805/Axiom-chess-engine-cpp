@@ -126,7 +126,7 @@ void evalKingShield(Color color, std::array<int, 2> &middlegame, const Board &bo
         if (!fileMask) continue;
         int pawnRank;
         if (color == WHITE) {
-            Bitboard ahead = fileMask & ~((1ULL << ((kr + 1) * 8)) - 1);
+            Bitboard ahead = kr < 7 ? fileMask & ~((1ULL << ((kr + 1) * 8)) - 1) : 0ULL;
             pawnRank = ahead ? (bitScan(ahead) / 8) : -1;
         } else {
             Bitboard ahead = fileMask & ((1ULL << (kr * 8)) - 1);

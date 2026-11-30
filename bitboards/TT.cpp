@@ -66,7 +66,7 @@ void store(
         TT_Table[hash & (TT_SIZE - 1)];
 
     // Don't replace a deeper entry
-    if (e.isValid && e.depth > depth)
+    if (e.isValid && e.key == hash && e.depth > depth)
         return;
 
     e.key = hash;

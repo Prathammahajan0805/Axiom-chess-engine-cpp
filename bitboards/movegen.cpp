@@ -283,6 +283,7 @@ void generateKingMoves(MoveList &createMove, checkInfo &info,const Board& board)
             }
         }
         }
+        if constexpr (Type==CAPTURES) return; // castling is a quiet move
         if (isSquareAttacked(sq, attacker, board.occupied, board))
             return;
         if(kingSide && (board.pieceOn[sq+1]==NO_PIECE) && board.pieceOn[sq+2]==NO_PIECE && !isSquareAttacked(sq+1,attacker,board.occupied^(1ULL<<sq), board) && !isSquareAttacked(sq+2, attacker,board.occupied^(1ULL<<sq),board)){

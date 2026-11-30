@@ -19,7 +19,8 @@ struct SharedState {
     int64_t optimalTimeMs = 0;
     std::atomic<int64_t> softLimitMs{0};
     std::mutex outputMutex;
-    std::atomic<bool> stopFlag{false};
+    bool useSoftLimit = true; // false for movetime
+    bool infinite = false;
     std::atomic<bool> isPondering{false};
 };
 
