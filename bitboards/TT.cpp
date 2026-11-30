@@ -6,7 +6,7 @@
 
 TTEntry* TT_Table = nullptr;
 
-uint64_t TT_SIZE = 0;
+uint64_t TT_SIZE = 0    ;
 
 void resizeTT(int mb)
 {
