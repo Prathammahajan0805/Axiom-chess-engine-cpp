@@ -1,2 +1,4 @@
 bitboards/chess-classical-final.exe
 bitboards/chess.exe
+/chess.exe
+/chess_spinlock.exe

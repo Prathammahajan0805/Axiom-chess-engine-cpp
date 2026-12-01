@@ -8,6 +8,8 @@
 #include"types.h"
 #include<array>
 
+bool isValidFEN(const std::string &fen);
+
 class Board{
     private:
     static const std::string  startingFen;

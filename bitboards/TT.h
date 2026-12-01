@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <cstdint>
@@ -7,25 +6,16 @@
 #include "moves.h"
 #include "types.h"
 
-constexpr uint32_t CLUSTER_SIZE = 3;
+constexpr uint32_t CLUSTER_SIZE = 4;
 
 struct TTEntry {
-    // Even = unlocked, odd = locked.
-    std::atomic<uint64_t> sequence{0};
-
-    std::atomic<uint64_t> key{0};
-    std::atomic<uint32_t> bestMove{0};
-
-    std::atomic<int> depth{0};
-    std::atomic<int> score{0};
-
-    std::atomic<TTFlag> flag{EXACT};
-    std::atomic<bool> isValid{false};
-    std::atomic<uint8_t> generation{0};
+    std::atomic<uint64_t> check{0}; // key ^ data
+    std::atomic<uint64_t> data{0};  // 0 means empty
 };
+
 void newTTSearch();
 
-struct TTCluster {
+struct alignas(64) TTCluster {
     TTEntry entries[CLUSTER_SIZE];
 };
 

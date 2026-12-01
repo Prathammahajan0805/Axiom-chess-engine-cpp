@@ -44,6 +44,40 @@ void Board::clearBoard() {
     history.fill({});
     ply=0;
 }
+// Rejects FENs that would index out of bounds or give an unplayable board.
+bool isValidFEN(const string& fen) {
+    std::stringstream ss(fen);
+    std::string placement, side;
+    if (!(ss >> placement >> side) || (side != "w" && side != "b")) return false;
+
+    int rank = 7, file = 0;
+    int kings[2] = {0, 0}, pawns[2] = {0, 0}, total[2] = {0, 0};
+    for (char c : placement) {
+        if (c == '/') {
+            if (file != 8 || rank == 0) return false;
+            rank--; file = 0;
+        } else if (c >= '1' && c <= '8') {
+            file += c - '0';
+        } else {
+            if (std::string("pnbrqkPNBRQK").find(c) == std::string::npos || file > 7) return false;
+            const int color = isupper(static_cast<unsigned char>(c)) ? WHITE : BLACK;
+            const char type = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+            total[color]++;
+            if (type == 'k') kings[color]++;
+            if (type == 'p') {
+                pawns[color]++;
+                if (rank == 0 || rank == 7) return false;
+            }
+            file++;
+        }
+        if (file > 8) return false;
+    }
+    if (rank != 0 || file != 8) return false;
+    for (int color = 0; color < 2; color++)
+        if (kings[color] != 1 || pawns[color] > 8 || total[color] > 16) return false;
+    return true;
+}
+
 void Board::loadFEN(const string& fen) {
         
         clearBoard();
@@ -112,10 +146,23 @@ void Board::loadFEN(const string& fen) {
 
         if (castlePart.find('q') != std::string::npos)
             castlingRights |= Castling::BLACK_QUEENSIDE;
+        // drop rights that do not match the king and rook squares
+        if (pieceOn[E1] != WK || pieceOn[H1] != WR) castlingRights &= ~Castling::WHITE_KINGSIDE;
+        if (pieceOn[E1] != WK || pieceOn[A1] != WR) castlingRights &= ~Castling::WHITE_QUEENSIDE;
+        if (pieceOn[E8] != BK || pieceOn[H8] != BR) castlingRights &= ~Castling::BLACK_KINGSIDE;
+        if (pieceOn[E8] != BK || pieceOn[A8] != BR) castlingRights &= ~Castling::BLACK_QUEENSIDE;
         hash^=randomForCastling[castlingRights];
         // ---------------- En passant ----------------
 
-        if (epPart == "-") {
+        // the square must be empty, behind an enemy pawn that could have just double-pushed
+        bool epOk = epPart.size() == 2 && epPart[0] >= 'a' && epPart[0] <= 'h'
+                    && epPart[1] == (sideToMove == WHITE ? '6' : '3');
+        if (epOk) {
+            const int sq = getSquare(epPart[0] - 'a', epPart[1] - '1');
+            const int pawnSq = sideToMove == WHITE ? sq - 8 : sq + 8;
+            epOk = pieceOn[sq] == NO_PIECE && pieceOn[pawnSq] == (sideToMove == WHITE ? BP : WP);
+        }
+        if (!epOk) {
             enPassantSquare = NO_SQUARE;
         }
         else {
