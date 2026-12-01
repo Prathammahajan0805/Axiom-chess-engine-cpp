@@ -63,6 +63,7 @@ static void stopSearchAndJoin(){
 // launch worker threads if any + main thread
 void launchSearch(int depth, uint64_t timeMs, Board& board){
     joinSearch();
+    newTTSearch();
     //init the shared state
     shared.stopSearch.store(false);
     shared.startTime = std::chrono::steady_clock::now();
