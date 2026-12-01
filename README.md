@@ -602,11 +602,10 @@ g++ -O2 -std=c++17 main.cpp board.cpp -o legacy
 ## Known limitations
 
 1. **Time safety.** 30 ms is reserved from the clock, but time forfeits were still seen in testing at 4s+0.04s. Test at your time control before relying on it. `movetime` reserves no margin.
-2. **Lock cost.** The transposition table spinlocks are taken on every probe and store, and spin without backing off.
-3. **Search gaps.** Quiescence does not use the transposition table or search non-capture promotions. The `nodes` and `nps` values in `info` lines are for thread 0 only. No `hashfull` is reported.
-4. **Unsupported:** `go nodes`, `go mate`, `go searchmoves`, `debug`, `register`, `MultiPV`, `UCI_Chess960`.
-5. **Not implemented:** opening book, endgame tablebases, NNUE.
-6. **Compiler:** GCC or Clang only.
+2. **Search gaps.** Quiescence does not use the transposition table or search non-capture promotions. The `nodes` and `nps` values in `info` lines are for thread 0 only. No `hashfull` is reported.
+3. **Unsupported:** `go nodes`, `go mate`, `go searchmoves`, `debug`, `register`, `MultiPV`, `UCI_Chess960`.
+4. **Not implemented:** opening book, endgame tablebases, NNUE.
+5. **Compiler:** GCC or Clang only.
 
 ---
 
