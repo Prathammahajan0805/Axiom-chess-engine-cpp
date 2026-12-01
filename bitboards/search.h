@@ -67,8 +67,7 @@ struct SearchThread {
 };
 
 // setup / lifecycle
-void initLMR();
-void initSearch();                                   // clears TT etc, call once at engine start / ucinewgame
+void initLMR();                                // clears TT etc, call once at engine start / ucinewgame
 void initSearchThread(SearchThread &ctx, const Board &board);
 
 // entry points used by uci.cpp

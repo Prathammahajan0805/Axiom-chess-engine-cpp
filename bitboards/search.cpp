@@ -83,9 +83,6 @@ void initLMR() {
             reductionTable[d][m] = (int)(0.75 + log(d) * log(m) / 2.25); // to tune
 }
 
-void initSearch() {
-    clearTT();
-}
 
 void clearKillers(SearchThread &ctx) {
     Move empty{0};
@@ -319,16 +316,17 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
     if (depth == 0) return quiescence(ctx, shared, board, alpha, beta, ply);
 
     Move bestMove{0};
-    TTEntry *entry = probe(board.hash);
-    bool singularCandidate = entry && !excludedMove.moveInfo && ply > 0 && depth >= 8 &&
-                              entry->depth >= depth - 3 && entry->flag != UPPERBOUND &&
-                              std::abs(entry->score) < MATE_SCORE - 1000;
+    TTData entry={};
+    bool hasEntry=probe(board.hash,entry);
+    bool singularCandidate = hasEntry && !excludedMove.moveInfo && ply > 0 && depth >= 8 &&
+                              entry.depth >= depth - 3 && entry.flag != UPPERBOUND &&
+                              std::abs(entry.score) < MATE_SCORE - 1000;
 
     int extension = 0;
-    Move ttMove = entry ? entry->bestMove : Move{0};
+    Move ttMove = hasEntry? entry.bestMove : Move{0};
 
     if (singularCandidate) {
-        int sBeta = scoreFromTT(entry->score, ply) - 2 * depth;
+        int sBeta = scoreFromTT(entry.score, ply) - 2 * depth;
         int sDepth = (depth - 1) / 2;
         int sScore = search(ctx, shared, board, sDepth, ply, sBeta - 1, sBeta, false, ttMove);
         if (sScore < sBeta) {
@@ -338,17 +336,17 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         }
     }
 
-    if (entry && !excludedMove.moveInfo) { {
-        ttMove = entry->bestMove;
-        if (entry->depth >= depth && ply != 0) {
-            if (entry->flag == EXACT) return scoreFromTT(entry->score, ply);
-            if (entry->flag == LOWERBOUND) alpha = std::max(alpha, scoreFromTT(entry->score, ply));
-            if (entry->flag == UPPERBOUND) beta = std::min(beta, scoreFromTT(entry->score, ply));
-            if (alpha >= beta) return scoreFromTT(entry->score, ply);
+    if (hasEntry && !excludedMove.moveInfo) {
+        ttMove = entry.bestMove;
+        if (entry.depth >= depth && ply != 0) {
+            if (entry.flag == EXACT) return scoreFromTT(entry.score, ply);
+            if (entry.flag == LOWERBOUND) alpha = std::max(alpha, scoreFromTT(entry.score, ply));
+            if (entry.flag == UPPERBOUND) beta = std::min(beta, scoreFromTT(entry.score, ply));
+            if (alpha >= beta) return scoreFromTT(entry.score, ply);
         }
     }
 
-    if (!entry && depth >= 4 && !isCheck) {
+    if (!hasEntry && depth >= 4 && !isCheck) {
         depth -= 1;
     }
 
@@ -566,7 +564,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
     return bestScore;
 }
 
-void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth) {
+void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth){
     MoveList rootMoves = generateMoves<ALL>(ctx.board);
     if (rootMoves.count == 0) return;
 
