@@ -1,6 +1,6 @@
 # AXIOM C++ Chess Engine
 
-A **UCI-compatible chess engine written in C++17**, built around a bitboard board representation, magic-bitboard sliding-piece attacks, fully legal move generation, a modern alpha-beta search (PVS with a long list of pruning and reduction heuristics), a tapered hand-crafted evaluation, a clustered, thread-safe transposition table, Lazy-SMP-style multithreading, and tournament-style time management.
+A **UCI-compatible chess engine written in C++17**, built around a bitboard board representation, magic-bitboard sliding-piece attacks, fully legal move generation, a modern alpha-beta search (PVS with a long list of pruning and reduction heuristics), a tapered hand-crafted evaluation, a clustered, lockless transposition table, Lazy-SMP-style multithreading, and tournament-style time management.
 
 The engine speaks the [Universal Chess Interface](https://www.shredderchess.com/download/div/uci.zip) over standard input/output, so it plugs straight into GUIs and match runners such as Cute Chess or Arena.
 
@@ -33,8 +33,9 @@ The engine speaks the [Universal Chess Interface](https://www.shredderchess.com/
 9. [Regenerating magic numbers](#regenerating-magic-numbers)
 10. [Legacy prototype (`mailbox/`)](#legacy-prototype-mailbox)
 11. [Known limitations](#known-limitations)
-12. [Troubleshooting](#troubleshooting)
-13. [Author and license](#author-and-license)
+12. [Input handling](#input-handling)
+13. [Troubleshooting](#troubleshooting)
+14. [Author and license](#author-and-license)
 
 ---
 
@@ -51,12 +52,12 @@ The engine speaks the [Universal Chess Interface](https://www.shredderchess.com/
 | **Move ordering** | TT move, SEE-aware capture scoring, killers, counter-moves, butterfly history, 1-ply continuation history, capture history |
 | **Evaluation** | Tapered (mid/end game) PeSTO-style piece-square tables plus mobility, pawn structure (cached), king safety, rooks, threats, outposts, bishop pair, space, imbalance, and opposite-colour-bishop scaling; pawn-hash-indexed **correction history** on the static eval |
 | **Draw detection** | Repetition, 50-move rule, insufficient material |
-| **Transposition table** | 3-entry clusters, per-entry spinlocks (safe for concurrent reads and writes), depth-and-age replacement, mate-score normalisation, resizable through the UCI `Hash` option (default 16 MB) |
+| **Transposition table** | Lockless, XOR-verified 16-byte entries in 4-entry cache-line clusters, depth-and-age replacement, mate-score normalisation, resizable through the UCI `Hash` option (default 16 MB) |
 | **Static exchange evaluation** | Iterative swap-list SEE with least-valuable-attacker and x-ray handling |
 | **Time management** | Per-move budget from clocks, soft limit that can end a move early (best-move stability, score trend, node share), "easy move" exit, hard limit checked inside the search |
 | **Parallel search** | Configurable thread count (`Threads`), per-thread state, shared transposition table |
 | **Protocol** | UCI: `uci`, `isready`, `ucinewgame`, `position`, `go`, `setoption`, `stop`, `ponderhit`, `quit`, plus `bench` and `go perft` |
-| **Tooling** | Perft/divide (`go perft N`), a perft-based speed benchmark (`bench`), and a standalone magic-number generator |
+| **Tooling** | `Makefile`, automated release tests (`make test`), perft/divide (`go perft N`), a perft-based speed benchmark (`bench`), and a standalone magic-number generator |
 
 ---
 
@@ -64,8 +65,8 @@ The engine speaks the [Universal Chess Interface](https://www.shredderchess.com/
 
 ```bash
 git clone https://github.com/Prathammahajan0805/Axiom-chess-engine-cpp.git
-cd Axiom-chess-engine-cpp/bitboards
-g++ -O3 -std=c++17 -pthread attacks.cpp bitboards.cpp board.cpp magic.cpp main.cpp makeMove.cpp movegen.cpp perft.cpp zobrist.cpp uci.cpp search.cpp evaluation.cpp see.cpp TT.cpp benchmark.cpp -o chess
+cd Axiom-chess-engine-cpp
+make
 ./chess
 ```
 
@@ -161,7 +162,7 @@ UCI is a line-oriented text protocol: type one command per line. The engine read
 | Option | Type | Default | Range | Effect |
 |---|---|---|---|---|
 | `Threads` | spin | 1 | 1 to 256 | Number of search threads |
-| `Hash` | spin | 16 | 1 to 4096 | Transposition-table size in MB (rounded down to a power-of-two number of 120-byte clusters, so the memory used can be slightly below the setting) |
+| `Hash` | spin | 16 | 1 to 4096 | Transposition-table size in MB (rounded down to a power-of-two number of 64-byte clusters). If the memory cannot be allocated, the old table is kept |
 | `Ponder` | check | false | n/a | Declared for GUI compatibility; see [Pondering](#pondering) |
 
 `setoption` expects the option name to be a single word (`Threads`, `Hash`), which matches the options currently offered.
@@ -259,7 +260,10 @@ Axiom-chess-engine-cpp/
 │   ├── perft.h / perft.cpp     perft and perft-divide
 │   ├── benchmark.h / .cpp      perft-based speed benchmark (the `bench` command)
 │   └── generateMagic_numbers.cpp   standalone tool that generated magic_nums.h
+├── tests/run_tests.py          perft counts and bad-input checks
 ├── mailbox/                    legacy mailbox prototype (not part of the engine)
+├── Makefile                    build, test and clean targets
+├── LICENSE                     GNU General Public License v3
 ├── .gitignore
 └── README.md
 ```
@@ -356,27 +360,36 @@ Helpers: `isSquareAttacked`, `isInCheck`, `hasNonePawnPieces` (used to avoid nul
 
 ### Transposition table
 
-`TT.h` / `TT.cpp` implement a table shared by all search threads.
+`TT.h` / `TT.cpp` implement a table shared by all search threads without locks.
 
 **Layout**
 
-- The table is an array of **clusters**, each holding `CLUSTER_SIZE = 3` entries. A position maps to one cluster with `hash & (clusterCount - 1)` and may occupy any of its slots.
-- Each `TTEntry` (40 bytes) holds a lock word (`sequence`), the full 64-bit key, best move, depth, score, bound flag (`EXACT`, `LOWERBOUND`, `UPPERBOUND`), valid bit and generation. Every field is a `std::atomic`.
-- At the default 16 MB this gives 131,072 clusters (393,216 entries).
+- The table is an array of **clusters** of `CLUSTER_SIZE = 4` entries, aligned to 64 bytes (one cache line on common hardware). A position maps to one cluster with `hash & (clusterCount - 1)`.
+- Each `TTEntry` is 16 bytes: two `std::atomic<uint64_t>` words, `data` and `check = key ^ data`.
+- At the default 16 MB this gives 262,144 clusters (1,048,576 entries).
+
+| `data` bits | Field |
+|---|---|
+| 0-27 | best move |
+| 28-43 | score (signed 16-bit) |
+| 44-51 | depth (clamped to 0-255) |
+| 52-53 | bound flag + 1 (`EXACT`, `LOWERBOUND`, `UPPERBOUND`) |
+| 54-61 | generation |
+
+An empty slot has `data == 0`.
 
 **Concurrency**
 
-- Every entry has its own **spinlock**: an even `sequence` value means unlocked, odd means locked. It is taken with a compare-exchange (acquire) and released by advancing to the next even value (release).
-- Readers take the lock too, so this is mutual exclusion, not a reader-writer lock or an optimistic seqlock.
-- `probe()` locks one entry at a time and copies the data into a local `TTData` snapshot before unlocking, so the search never holds a pointer into the table.
-- `store()` locks all three entries of the cluster in index order, so two writers cannot pick a victim from an inconsistent view, then releases them in reverse order. Because every multi-lock holder uses the same order and readers hold one lock only, the locks cannot deadlock.
-- `resizeTT()` is **not** safe while a search is running. The UCI layer stops the search before resizing or clearing.
+- All loads and stores are relaxed atomics, so concurrent access is not a data race in C++ terms.
+- `probe()` reads both words once and accepts the entry only if `check ^ data` equals the position's key. If the two words come from different writes, this test will almost always fail and the entry is ignored.
+- Writers do not coordinate. Two threads can overwrite each other's result or store the same position twice, which loses some information but is acceptable for a cache.
+- `clearTT()` and `resizeTT()` must only run while no search is active. The UCI layer stops the search first.
 
 **Replacement**
 
-1. An entry for the same position is updated, unless the stored depth is greater than the new one. In that case the data is kept and only its generation is refreshed.
-2. Otherwise an empty slot is used.
-3. Otherwise the slot with the lowest `depth - 8 * age` is replaced, where age is the number of searches since the entry was last written.
+1. If the position is already in the cluster and the stored depth is greater than the new one, the stored result is kept and its generation refreshed. Otherwise it is overwritten.
+2. A new position takes an empty slot if there is one.
+3. Otherwise it replaces the slot with the lowest `depth - 8 * age`, where age is the number of searches since that entry was written or refreshed.
 
 `newTTSearch()` advances the generation (8-bit, wraps around) at the start of every `go`. The table is kept between moves and cleared on `ucinewgame` and on resize.
 
@@ -468,7 +481,7 @@ clamped between 40% of the base budget and the hard limit. Because the hard limi
 
 ### Multithreading
 
-`Threads` (clamped to 1-256) starts that many search threads in a **Lazy-SMP style**: each thread owns a deep copy of the board and its own killers, history tables, continuation/capture/correction history, counter-moves, PV table and pawn hash table, and all threads run the same iterative-deepening loop while **sharing the transposition table**, which is how they help each other. There is no explicit work splitting. Table access is synchronised with per-entry spinlocks (see [Transposition table](#transposition-table)). The locks do not yield or pause, so set `Threads` no higher than the number of CPU cores.
+`Threads` (clamped to 1-256) starts that many search threads in a **Lazy-SMP style**: each thread owns a deep copy of the board and its own killers, history tables, continuation/capture/correction history, counter-moves, PV table and pawn hash table, and all threads run the same iterative-deepening loop while **sharing the transposition table**, which is how they help each other. There is no explicit work splitting. The table is lockless (see [Transposition table](#transposition-table)). Set `Threads` no higher than the number of CPU cores.
 
 History tables, killers and the pawn hash are reset at the start of every `go`; only the transposition table carries over between moves.
 
@@ -519,6 +532,14 @@ Evaluation constants live in `evaluation.h` (tables) and `evaluation.cpp` (the `
 
 ## Testing and benchmarking
 
+### Automated tests
+
+```bash
+make test
+```
+
+`tests/run_tests.py` checks the six perft positions below, feeds the engine malformed commands and FENs to confirm it keeps running, and checks that `go depth 200` and negative clocks still return a `bestmove`.
+
 ### Perft (move-generator correctness)
 
 `perft.cpp` provides `perft(board, depth)` (bulk-counts leaf nodes at depth 1) and `perftRoot(board, depth)`, which prints a **divide** (per-root-move node counts) followed by the total. From the engine:
@@ -545,20 +566,18 @@ These exercise castling, en passant, promotions (including under-promotion), pin
 
 ### Thread safety and stress tests
 
-Checked on Linux (sanitizer, scaling and hash tests at commit `8e8936d`, before the input-handling fixes):
+Checked on Linux at commit `4b47f71`:
 
-- **AddressSanitizer + UndefinedBehaviorSanitizer** and **ThreadSanitizer** builds: 120 short searches with 8 threads and a 1 MB table, with `stop` and `quit` during search. No reports.
-- **Move generator:** besides the table above, perft 2 matched [python-chess](https://python-chess.readthedocs.io/) on 600 random positions.
-- **Hashing and evaluation:** over 291,556 positions from random games, incremental hashes matched a fresh FEN load and the evaluation was colour-symmetric.
-- **Scaling:** 2 threads beat 1 thread by roughly +95 Elo (95% interval +42 to +153; 120 games, 4s+0.04s, 2-core machine). Higher thread counts were not measured for strength.
+- `make test` passes.
+- **ThreadSanitizer** and **AddressSanitizer + UndefinedBehaviorSanitizer** builds: 120 short searches with 8 threads and a 1 MB table, plus longer searches and `quit` during a search. No reports.
+
+These show that no memory or threading errors were detected in those runs. They do not measure playing strength.
 
 To repeat the sanitizer builds:
 
 ```bash
-cd bitboards
-SRC="attacks.cpp bitboards.cpp board.cpp magic.cpp main.cpp makeMove.cpp movegen.cpp perft.cpp zobrist.cpp uci.cpp search.cpp evaluation.cpp see.cpp TT.cpp benchmark.cpp"
-g++ -O1 -g -std=c++17 -pthread -fsanitize=thread $SRC -o chess_tsan
-g++ -O1 -g -std=c++17 -pthread -fsanitize=address,undefined $SRC -o chess_asan
+make clean && make CXXFLAGS="-O1 -g -std=c++17 -fsanitize=thread"
+make clean && make CXXFLAGS="-O1 -g -std=c++17 -fsanitize=address,undefined"
 ```
 
 ### Speed benchmark
@@ -602,10 +621,11 @@ g++ -O2 -std=c++17 main.cpp board.cpp -o legacy
 ## Known limitations
 
 1. **Time safety.** 30 ms is reserved from the clock, but time forfeits were still seen in testing at 4s+0.04s. Test at your time control before relying on it. `movetime` reserves no margin.
-2. **Search gaps.** Quiescence does not use the transposition table or search non-capture promotions. The `nodes` and `nps` values in `info` lines are for thread 0 only. No `hashfull` is reported.
-3. **Unsupported:** `go nodes`, `go mate`, `go searchmoves`, `debug`, `register`, `MultiPV`, `UCI_Chess960`.
-4. **Not implemented:** opening book, endgame tablebases, NNUE.
-5. **Compiler:** GCC or Clang only.
+2. **Move-ordering memory.** History tables and killers are reset at every `go`.
+3. **Search gaps.** Quiescence does not use the transposition table or search non-capture promotions. The `nodes` and `nps` values in `info` lines are for thread 0 only. No `hashfull` is reported.
+4. **Unsupported:** `go nodes`, `go mate`, `go searchmoves`, `debug`, `register`, `MultiPV`, `UCI_Chess960`.
+5. **Not implemented:** opening book, endgame tablebases, NNUE.
+6. **Compiler:** GCC or Clang only.
 
 ---
 
@@ -618,6 +638,8 @@ A FEN that cannot be played (wrong board shape, not one king per side, pawns on 
 ## Troubleshooting
 
 **`g++` is not recognised.** Install a GCC toolchain (MinGW-w64/MSYS2/winlibs on Windows, `build-essential` on Debian/Ubuntu, Xcode command-line tools on macOS) and make sure its `bin` directory is on `PATH`. Verify with `g++ --version`.
+
+**`make` is not found on Windows.** Use an MSYS2 shell, or run the `g++` command in [Building](#building). Some MinGW installs name it `mingw32-make`.
 
 **Undefined reference to `bench`.** Add `benchmark.cpp` to the build.
 
@@ -637,6 +659,6 @@ A FEN that cannot be played (wrong board shape, not one king per side, pawns on 
 
 Engine and code by **Pratham Mahajan**.
 
-The repository does not currently include a license file.
+Released under the [GNU General Public License v3](LICENSE).
 
 Contributions, bug reports and reproducible test positions are welcome.
