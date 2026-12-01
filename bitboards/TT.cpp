@@ -1,4 +1,3 @@
-
 #include "TT.h"
 
 #include <algorithm>
@@ -9,43 +8,26 @@ uint64_t TT_CLUSTER_COUNT = 0;
 static std::atomic<uint8_t> TT_GENERATION{0};
 
 
-// Acquire exclusive access to one entry.
-//
-// Even sequence = unlocked.
-// Odd sequence  = locked.
-//
-// This lock is acquired by BOTH readers and writers
-// This will prevent shitty concurrent writes basically what you studied similarly in dbms
-
-static uint64_t lockEntry(TTEntry& e)
+// data layout: move 0-27 | score 28-43 | depth 44-51 | flag+1 52-53 | generation 54-61
+static uint64_t pack(Move move, int score, int depth, TTFlag flag, uint8_t generation)
 {
-    uint64_t seq = e.sequence.load(std::memory_order_relaxed);
-
-    while (true)
-    {
-        if (seq & 1)
-        {
-            seq = e.sequence.load(std::memory_order_relaxed);
-            continue;
-        }
-
-        if (e.sequence.compare_exchange_weak(
-                seq,
-                seq + 1,
-                std::memory_order_acquire,
-                std::memory_order_relaxed))
-        {
-            return seq;
-        }
-    }
+    return  static_cast<uint64_t>(move.moveInfo & 0x0FFFFFFF)
+          | static_cast<uint64_t>(static_cast<uint16_t>(score)) << 28
+          | static_cast<uint64_t>(std::clamp(depth, 0, 255))    << 44
+          | static_cast<uint64_t>(flag + 1)                     << 52
+          | static_cast<uint64_t>(generation)                   << 54;
 }
 
+static Move    unpackMove(uint64_t d)  { return Move{static_cast<uint32_t>(d & 0x0FFFFFFF)}; }
+static int     unpackScore(uint64_t d) { return static_cast<int16_t>(d >> 28); }
+static int     unpackDepth(uint64_t d) { return (d >> 44) & 0xFF; }
+static TTFlag  unpackFlag(uint64_t d)  { return static_cast<TTFlag>(((d >> 52) & 3) - 1); }
+static uint8_t unpackGen(uint64_t d)   { return (d >> 54) & 0xFF; }
 
-// Release exclusive access.
-
-static void unlockEntry(TTEntry& e, uint64_t seq)
+static void writeEntry(TTEntry& e, uint64_t key, uint64_t data)
 {
-    e.sequence.store(seq + 2, std::memory_order_release);
+    e.data.store(data, std::memory_order_relaxed);
+    e.check.store(key ^ data, std::memory_order_relaxed);
 }
 
 void newTTSearch()
@@ -70,7 +52,7 @@ void resizeTT(int mb)
     // Calculate how many complete clusters fit.
     uint64_t maxClusters = bytes / sizeof(TTCluster);
 
-    if (maxClusters == 0)//if some bitchy stuff occurs
+    if (maxClusters == 0) // guard against a zero-sized table
         maxClusters = 1;
 
     // we need a poweroftwo cluster count because indexing uses hash masks 
@@ -97,225 +79,79 @@ void resizeTT(int mb)
 
 bool probe(uint64_t hash, TTData& out)
 {
-    if (TT_Table == nullptr || TT_CLUSTER_COUNT == 0)
-        return false;
+    if (TT_Table == nullptr) return false;
 
-    TTCluster& cluster = getCluster(hash);
-
-    // Search every entry in this cluster.
-    for (uint32_t i = 0; i < CLUSTER_SIZE; i++)
+    for (TTEntry& e : getCluster(hash).entries)
     {
-        TTEntry& e = cluster.entries[i];
+        const uint64_t data  = e.data.load(std::memory_order_relaxed);
+        const uint64_t check = e.check.load(std::memory_order_relaxed);
 
-        // Readers also acquire the entry lock.
-        uint64_t seq = lockEntry(e);
-
-        bool valid = e.isValid.load(std::memory_order_relaxed);
-        uint64_t key = e.key.load(std::memory_order_relaxed);
-
-        if (valid && key == hash)
+        // a torn pair (halves from different writes) fails this test
+        if (data != 0 && (check ^ data) == hash)
         {
-            uint32_t move =
-                e.bestMove.load(std::memory_order_relaxed);
-
-            int depth =
-                e.depth.load(std::memory_order_relaxed);
-
-            int score =
-                e.score.load(std::memory_order_relaxed);
-
-            TTFlag flag =
-                e.flag.load(std::memory_order_relaxed);
-
-            // Copy into a local snapshot before unlocking.
-            out.bestMove = Move{move};
-            out.depth = depth;
-            out.score = score;
-            out.flag = flag;
-
-            unlockEntry(e, seq);
-
+            out.bestMove = unpackMove(data);
+            out.score    = unpackScore(data);
+            out.depth    = unpackDepth(data);
+            out.flag     = unpackFlag(data);
             return true;
         }
-
-        unlockEntry(e, seq);
     }
-
     return false;
 }
 
-
-void store(
-    uint64_t hash,
-    Move bestMove,
-    int depth,
-    int score,
-    TTFlag flag
-)
+void store(uint64_t hash, Move bestMove, int depth, int score, TTFlag flag)
 {
-    if (TT_Table == nullptr || TT_CLUSTER_COUNT == 0)
-        return;
+    if (TT_Table == nullptr) return;
 
+    const uint8_t generation = TT_GENERATION.load(std::memory_order_relaxed);
     TTCluster& cluster = getCluster(hash);
 
-    // Lock every entry in a fixed order.
-    //
-    // This prevents two simultaneous stores from choosing
-    // different victims based on inconsistent cluster states.
+    TTEntry* target = nullptr;
+    int weakest = INT32_MAX;
 
-    uint64_t sequences[CLUSTER_SIZE];
-
-    for (uint32_t i = 0; i < CLUSTER_SIZE; i++)
+    for (TTEntry& e : cluster.entries)
     {
-        sequences[i] = lockEntry(cluster.entries[i]);
-    }
+        const uint64_t data  = e.data.load(std::memory_order_relaxed);
+        const uint64_t check = e.check.load(std::memory_order_relaxed);
 
-    int matchingIndex = -1;
-    int emptyIndex = -1;
-    int weakestIndex = 0;
-    const uint8_t currentGeneration =
-    TT_GENERATION.load(std::memory_order_relaxed);
-
-    int weakestScore = INT32_MAX;
-
-    // Inspect the locked cluster.
-
-    for (uint32_t i = 0; i < CLUSTER_SIZE; i++)
-    {
-        TTEntry& e = cluster.entries[i];
-
-        bool valid = e.isValid.load(std::memory_order_relaxed);
-
-        if (!valid)
+        if (data != 0 && (check ^ data) == hash)
         {
-            if (emptyIndex == -1)
-                emptyIndex = static_cast<int>(i);
-
-            continue;
-        }
-
-        uint64_t oldKey =
-            e.key.load(std::memory_order_relaxed);
-
-        int oldDepth =
-            e.depth.load(std::memory_order_relaxed);
-
-        // Prefer updating an existing entry for this position.
-        if (oldKey == hash)
-        {
-            matchingIndex = static_cast<int>(i);
+            // keep a deeper result, but mark it as still in use
+            if (unpackDepth(data) > depth)
+            {
+                writeEntry(e, hash, pack(unpackMove(data), unpackScore(data),
+                                         unpackDepth(data), unpackFlag(data), generation));
+                return;
+            }
+            target = &e;
             break;
         }
 
-        uint8_t entryGeneration =
-            e.generation.load(std::memory_order_relaxed);
+        // empty slots first, then the shallowest and oldest
+        const uint8_t age = static_cast<uint8_t>(generation - unpackGen(data));
+        const int value = data == 0 ? INT32_MIN : unpackDepth(data) - 8 * age;
 
-        uint8_t age =
-            currentGeneration - entryGeneration;
-
-        int replacementScore =
-            oldDepth - 8 * static_cast<int>(age);
-
-        if (replacementScore < weakestScore)
+        if (target == nullptr || value < weakest)
         {
-            weakestScore = replacementScore;
-            weakestIndex = static_cast<int>(i);
+            weakest = value;
+            target = &e;
         }
     }
 
-    int targetIndex;
-
-    if (matchingIndex != -1)
-    {
-        targetIndex = matchingIndex;
-    }
-    else if (emptyIndex != -1)
-    {
-        targetIndex = emptyIndex;
-    }
-    else
-    {
-        targetIndex = weakestIndex;
-    }
-
-    TTEntry& target = cluster.entries[targetIndex];
-
-    bool oldValid =
-        target.isValid.load(std::memory_order_relaxed);
-
-    uint64_t oldKey =
-        target.key.load(std::memory_order_relaxed);
-
-    int oldDepth =
-        target.depth.load(std::memory_order_relaxed);
-
-    // Preserve a deeper entry for the same position.
-    if (oldValid && oldKey == hash && oldDepth > depth)
-    {
-            target.generation.store(
-                currentGeneration,
-                std::memory_order_relaxed
-            );
-        for (int i = CLUSTER_SIZE - 1; i >= 0; i--)
-        {
-            unlockEntry(
-                cluster.entries[i],
-                sequences[i]
-            );
-        }
-
-        return;
-    }
-
-    // Write the new entry.
-    target.key.store(hash, std::memory_order_relaxed);
-
-    target.bestMove.store(
-        bestMove.moveInfo,
-        std::memory_order_relaxed
-    );
-
-    target.depth.store(depth, std::memory_order_relaxed);
-    target.score.store(score, std::memory_order_relaxed);
-    target.flag.store(flag, std::memory_order_relaxed);
-    target.isValid.store(true, std::memory_order_relaxed);
-    target.generation.store(currentGeneration,std::memory_order_relaxed);
-
-    // Unlock in reverse order 
-    for (int i = CLUSTER_SIZE - 1; i >= 0; i--)
-    {
-        unlockEntry(
-            cluster.entries[i],
-            sequences[i]
-        );
-    }
+    writeEntry(*target, hash, pack(bestMove, score, depth, flag, generation));
 }
 
-
+// Only call while no search is running.
 void clearTT()
 {
-    if (TT_Table == nullptr)
-        return;
+    if (TT_Table == nullptr) return;
 
     for (uint64_t i = 0; i < TT_CLUSTER_COUNT; i++)
-    {
-        TTCluster& cluster = TT_Table[i];
-
-        for (uint32_t j = 0; j < CLUSTER_SIZE; j++)
+        for (TTEntry& e : TT_Table[i].entries)
         {
-            TTEntry& e = cluster.entries[j];
-
-            uint64_t seq = lockEntry(e);
-
-            e.key.store(0, std::memory_order_relaxed);
-            e.bestMove.store(0, std::memory_order_relaxed);
-            e.depth.store(0, std::memory_order_relaxed);
-            e.score.store(0, std::memory_order_relaxed);
-            e.flag.store(EXACT, std::memory_order_relaxed);
-            e.isValid.store(false, std::memory_order_relaxed);
-            e.generation.store(0, std::memory_order_relaxed);
-            unlockEntry(e, seq);
+            e.check.store(0, std::memory_order_relaxed);
+            e.data.store(0, std::memory_order_relaxed);
         }
-    }
+
     TT_GENERATION.store(0, std::memory_order_relaxed);
 }

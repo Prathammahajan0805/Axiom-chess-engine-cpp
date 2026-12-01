@@ -147,6 +147,7 @@ Move uciToMove(const std::string& moveStr, Board& board) {
 
 static constexpr int MAX_SEARCH_DEPTH = 64;
 static constexpr int64_t HUGE_TIME_MS = 1LL << 40;
+static constexpr int64_t MOVE_OVERHEAD_MS = 30; // GUI / OS latency reserve
 
 void computeSearchBudget(const GoParams& p, Color side, int& depthOut, int64_t& timeMsOut,Board& board) {
     if(p.perft){
@@ -164,20 +165,21 @@ void computeSearchBudget(const GoParams& p, Color side, int& depthOut, int64_t& 
         return;
     }
     if (p.depth > 0 && p.wtime < 0 && p.btime < 0) {
-        depthOut = p.depth;
+        depthOut = std::min(p.depth, MAX_SEARCH_DEPTH);
         timeMsOut = HUGE_TIME_MS;
         return;
     }
-    if (p.wtime >= 0 || p.btime >= 0) {
+    if (p.wtime != -1 || p.btime != -1) { // GUIs may send negative clocks
         int64_t remaining = (side == WHITE) ? p.wtime : p.btime;
         int64_t inc       = (side == WHITE) ? p.winc  : p.binc;
         int movesToGo     = (p.movestogo > 0) ? p.movestogo : 30;
+        int64_t usable    = std::max<int64_t>(remaining - MOVE_OVERHEAD_MS, 0);
 
-        int64_t budget = remaining / movesToGo + (inc * 8) / 10;
-        budget = std::min(budget*2.0, remaining *0.8);
-        if (budget < 10) budget = 10;
+        int64_t budget = usable / movesToGo + (inc * 8) / 10;
+        budget = std::min(budget * 2, usable * 8 / 10);
+        if (budget < 1) budget = 1;
 
-        depthOut = (p.depth > 0) ? p.depth : MAX_SEARCH_DEPTH;
+        depthOut = (p.depth > 0) ? std::min(p.depth, MAX_SEARCH_DEPTH) : MAX_SEARCH_DEPTH;
         timeMsOut = budget;
         return;
     }
@@ -218,7 +220,18 @@ void applyPositionCommand(const vector<string>& tokens, Board& board){
             fen+=tokens[ind];
             ind++;
         }
-        board.loadFEN(fen);
+        if(!isValidFEN(fen)){
+            cout<<"info string invalid FEN, position unchanged"<<endl;
+            return;
+        }
+        Board candidate=board;
+        candidate.loadFEN(fen);
+        // the side that just moved cannot be left in check
+        if(isInCheck(Color(candidate.sideToMove^1),candidate)){
+            cout<<"info string illegal position, position unchanged"<<endl;
+            return;
+        }
+        board=candidate;
     }else{
         return;
     }
@@ -229,7 +242,8 @@ void applyPositionCommand(const vector<string>& tokens, Board& board){
             if (m.moveInfo == 0) break;
             makeMove(board, m);
             // nothing before an irreversible move can repeat: keep the undo stack short
-            if (board.halfMoveClock == 0) board.ply = 0;
+            // the cap leaves room for the search in the fixed-size undo stack
+            if (board.halfMoveClock == 0 || board.ply >= 300) board.ply = 0;
         }
     }
 }
@@ -268,6 +282,7 @@ void initUCI(){
         vector<string> tokens=splitTokens(line);
         if(tokens.empty()) continue;
         const string cmd=tokens.front();
+        try{
         if(cmd=="uci"){
             cout << "id name Axiom 1.0\n";
             cout << "id author Pratham Mahajan\n";
@@ -290,7 +305,7 @@ void initUCI(){
         }else if(cmd=="go"){
             stopSearchAndJoin();
             p=parseGo(tokens);
-            if(p.perft){ perftRoot(board, p.depth); continue; }
+            if(p.perft){ if(p.depth > 0) perftRoot(board, p.depth); continue; }
             shared.infinite = p.infinite;
             shared.useSoftLimit = p.movetime < 0;
             int depth;
@@ -315,7 +330,10 @@ void initUCI(){
             if(1<tokens.size()){
                 benchDepth=stoi(tokens[1]);
             }
-            bench(board,benchDepth);
+            if(benchDepth>0) bench(board,benchDepth);
+        }
+        }catch(const std::exception&){
+            cout<<"info string could not execute: "<<line<<endl;
         }
     }
     stopSearchAndJoin(); // also covers stdin closing without 'quit'
