@@ -145,7 +145,7 @@ UCI is a line-oriented text protocol: type one command per line. The engine read
 |---|---|
 | `uci` | Prints `id name Axiom 1.0`, `id author Pratham Mahajan`, the three options below, then `uciok` |
 | `isready` | Replies `readyok` |
-| `ucinewgame` | Stops any search, resets to the start position, clears the transposition table and per-thread search state |
+| `ucinewgame` | Stops any search, resets to the start position, clears the transposition table and the per-thread history tables |
 | `position startpos [moves ...]` | Sets the start position, then applies the given moves |
 | `position fen <FEN> [moves ...]` | Loads a FEN (the full-move number is ignored), then applies the given moves |
 | `go ...` | Starts a search (see [Search limits](#search-limits)). The search runs on background threads, so the engine stays responsive to `stop` |
@@ -483,7 +483,15 @@ clamped between 40% of the base budget and the hard limit. Because the hard limi
 
 `Threads` (clamped to 1-256) starts that many search threads in a **Lazy-SMP style**: each thread owns a deep copy of the board and its own killers, history tables, continuation/capture/correction history, counter-moves, PV table and pawn hash table, and all threads run the same iterative-deepening loop while **sharing the transposition table**, which is how they help each other. There is no explicit work splitting. The table is lockless (see [Transposition table](#transposition-table)). Set `Threads` no higher than the number of CPU cores.
 
-History tables, killers and the pawn hash are reset at the start of every `go`; only the transposition table carries over between moves.
+What carries over between moves depends on the table:
+
+| State | Lifetime |
+| --- | --- |
+| Transposition table | Kept between moves; cleared on `ucinewgame` and on a `Hash` change |
+| Butterfly, continuation and capture history, counter-moves, pawn correction history | Kept between moves within a game; cleared on `ucinewgame` and when `Threads` changes |
+| Killers, PV table, move stack, node counters, time-management state, pawn hash table | Reset at the start of every `go` |
+
+History values are bounded by the gravity update (clamped to ±16000), so entries learned earlier in a game fade as new results come in. Each thread keeps its own copy of these tables.
 
 Thread 0 owns time management and prints `info` lines. When all threads finish, the result from the thread with the greatest completed depth (ties broken by score) is reported as `bestmove`.
 
@@ -621,11 +629,10 @@ g++ -O2 -std=c++17 main.cpp board.cpp -o legacy
 ## Known limitations
 
 1. **Time safety.** 30 ms is reserved from the clock, but time forfeits were still seen in testing at 4s+0.04s. Test at your time control before relying on it. `movetime` reserves no margin.
-2. **Move-ordering memory.** History tables and killers are reset at every `go`.
-3. **Search gaps.** Quiescence does not use the transposition table or search non-capture promotions. The `nodes` and `nps` values in `info` lines are for thread 0 only. No `hashfull` is reported.
-4. **Unsupported:** `go nodes`, `go mate`, `go searchmoves`, `debug`, `register`, `MultiPV`, `UCI_Chess960`.
-5. **Not implemented:** opening book, endgame tablebases, NNUE.
-6. **Compiler:** GCC or Clang only.
+2. **Search gaps.** Quiescence does not use the transposition table or search non-capture promotions. The `nodes` and `nps` values in `info` lines are for thread 0 only. No `hashfull` is reported.
+3. **Unsupported:** `go nodes`, `go mate`, `go searchmoves`, `debug`, `register`, `MultiPV`, `UCI_Chess960`.
+4. **Not implemented:** opening book, endgame tablebases, NNUE.
+5. **Compiler:** GCC or Clang only.
 
 ---
 
