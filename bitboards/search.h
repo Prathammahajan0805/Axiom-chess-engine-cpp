@@ -68,7 +68,7 @@ struct SearchThread {
 
 // setup / lifecycle
 void initLMR();                                // clears TT etc, call once at engine start / ucinewgame
-void initSearchThread(SearchThread &ctx, const Board &board);
+void initSearchThread(SearchThread &ctx, const Board &board); // per-search state only; keeps learned tables
 
 // entry points used by uci.cpp
 void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth);

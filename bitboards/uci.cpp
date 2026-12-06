@@ -76,8 +76,12 @@ void launchSearch(int depth, uint64_t timeMs, Board& board){
 
     //thread that launches all threads
     dispatcherThread = std::thread([boardSnapshot, depthCopy](){
-        threadContexts.clear();
-        threadContexts.resize(numThreads);
+        // Keep the contexts between searches so history tables survive from move to move.
+        // They are rebuilt (all tables zeroed) only on ucinewgame or when Threads changes.
+        if ((int)threadContexts.size() != numThreads){
+            threadContexts.clear();
+            threadContexts.resize(numThreads);
+        }
 
         std::vector<std::thread> workers;
         workers.reserve(numThreads);
@@ -267,6 +271,7 @@ void applySetOption(const vector<string>& tokens){
         stopSearchAndJoin();
         int n = stoi(tokens[valueIdx]);
         numThreads = std::clamp(n, 1, 256);
+        threadContexts.clear(); // new thread count: start from fresh history tables
     } else if (name == "Hash"){
         stopSearchAndJoin();
         int mb = stoi(tokens[valueIdx]);

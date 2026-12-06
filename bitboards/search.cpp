@@ -90,16 +90,15 @@ void clearKillers(SearchThread &ctx) {
     ctx.killer.fill(emptyKillers);
 }
 
+// Resets everything that is only valid for a single search. The learned tables (historyHeuristic,
+// contHistory, captureHistory, pawnCorrHist, counterMove) are deliberately NOT touched here: they
+// describe the game as a whole and carry over between moves. They start zeroed when a SearchThread
+// is constructed, i.e. on ucinewgame or after a Threads change (see launchSearch in uci.cpp).
 void initSearchThread(SearchThread &ctx, const Board &board) {
     ctx.board = board; //thanks to copy constructor
     ctx.pht = PawnHashTable{}; // fresh per thread pawn hash table for this search
 
-    ctx.historyHeuristic = {};
-    ctx.contHistory = {};
-    ctx.captureHistory = {};
-    ctx.pawnCorrHist = {};
-    ctx.counterMove = {};
-    clearKillers(ctx);
+    clearKillers(ctx); // killers are indexed by ply from the root, so they are stale after the root changes
     ctx.moveStack = {};
 
     ctx.evalHistory.fill(0);
