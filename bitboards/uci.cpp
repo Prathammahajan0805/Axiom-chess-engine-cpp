@@ -61,15 +61,16 @@ static void stopSearchAndJoin(){
 }
 
 // launch worker threads if any + main thread
-void launchSearch(int depth, uint64_t timeMs, Board& board){
+// hardMs: the search is aborted at this point. optimalMs: the base for the soft limit (<= hardMs).
+void launchSearch(int depth, int64_t hardMs, int64_t optimalMs, Board& board){
     joinSearch();
     newTTSearch();
     //init the shared state
     shared.stopSearch.store(false);
     shared.startTime = std::chrono::steady_clock::now();
-    shared.timeLimitMs = timeMs;
-    shared.optimalTimeMs = timeMs;
-    shared.softLimitMs.store((int64_t)timeMs);
+    shared.timeLimitMs = hardMs;
+    shared.optimalTimeMs = optimalMs;
+    shared.softLimitMs.store(optimalMs);
 
     Board boardSnapshot = board;//copy of board for thread
     int depthCopy = depth;
@@ -151,44 +152,73 @@ Move uciToMove(const std::string& moveStr, Board& board) {
 
 static constexpr int MAX_SEARCH_DEPTH = 64;
 static constexpr int64_t HUGE_TIME_MS = 1LL << 40;
-static constexpr int64_t MOVE_OVERHEAD_MS = 30; // GUI / OS latency reserve
+static constexpr int64_t DEFAULT_MOVE_OVERHEAD_MS = 30;
+static constexpr int64_t MAX_MOVE_OVERHEAD_MS = 5000;
+// Time the GUI / OS / pipe needs per move on top of the search itself (UCI option "Move Overhead").
+static int64_t moveOverheadMs = DEFAULT_MOVE_OVERHEAD_MS;
 
-void computeSearchBudget(const GoParams& p, Color side, int& depthOut, int64_t& timeMsOut,Board& board) {
+// Per-move limits for a clock-based `go`.
+//
+// The overhead is charged for every move still to be played, not once. The pool is what the clock can
+// really pay for: remaining time + the increments still to come - the overhead of all remaining moves.
+// When the increment cannot cover the overhead the pool collapses and the engine plays fast instead of
+// draining the clock towards zero. The old formula spent about 1.6x the increment per move even on a
+// nearly empty clock, so the clock sank until one slow move (> the 30 ms reserve) lost on time.
+//
+//   optimal = pool / movesToGo                      base for the soft limit
+//   hard    = min(3 x optimal, (remaining - overhead) / 2)    the search is aborted here
+static void clockBudget(int64_t remaining, int64_t inc, int movestogo, int64_t overhead,
+                        int64_t& optimalOut, int64_t& hardOut) {
+    constexpr int64_t CLAMP = 1LL << 33; // keeps the products below far away from int64 overflow
+    remaining = std::clamp<int64_t>(remaining, 0, CLAMP);
+    inc       = std::clamp<int64_t>(inc, 0, CLAMP);
+
+    const int mtg = (movestogo > 0) ? std::min(movestogo, 50) : 30;
+    int64_t pool = remaining + inc * (mtg - 1) - overhead * (mtg + 2);
+    pool = std::max<int64_t>(pool, 1);
+
+    int64_t optimal = std::max<int64_t>(pool / mtg, 1);
+    int64_t spendable = std::max<int64_t>(remaining - overhead, 1); // never touch the last `overhead` ms
+    int64_t hard = std::max<int64_t>(std::min(optimal * 3, spendable / 2), 1);
+
+    hardOut = hard;
+    optimalOut = std::min(optimal, hard);
+}
+
+// hardMsOut: abort time. optimalMsOut: base for the soft limit (<= hardMsOut).
+void computeSearchBudget(const GoParams& p, Color side, int& depthOut, int64_t& hardMsOut,
+                         int64_t& optimalMsOut, Board& board) {
     if(p.perft){
         perftRoot(board, p.depth);
         return;
     }
     if (p.infinite) {
         depthOut = MAX_SEARCH_DEPTH;
-        timeMsOut = HUGE_TIME_MS;
+        hardMsOut = optimalMsOut = HUGE_TIME_MS;
         return;
     }
     if (p.movetime >= 0) {
+        // answer a little early so the move still arrives inside movetime (at most half of it is held back)
+        int64_t margin = std::min(moveOverheadMs, p.movetime / 2);
         depthOut = MAX_SEARCH_DEPTH;
-        timeMsOut = p.movetime;
+        hardMsOut = optimalMsOut = std::max<int64_t>(p.movetime - margin, 1);
         return;
     }
     if (p.depth > 0 && p.wtime < 0 && p.btime < 0) {
         depthOut = std::min(p.depth, MAX_SEARCH_DEPTH);
-        timeMsOut = HUGE_TIME_MS;
+        hardMsOut = optimalMsOut = HUGE_TIME_MS;
         return;
     }
     if (p.wtime != -1 || p.btime != -1) { // GUIs may send negative clocks
         int64_t remaining = (side == WHITE) ? p.wtime : p.btime;
         int64_t inc       = (side == WHITE) ? p.winc  : p.binc;
-        int movesToGo     = (p.movestogo > 0) ? p.movestogo : 30;
-        int64_t usable    = std::max<int64_t>(remaining - MOVE_OVERHEAD_MS, 0);
-
-        int64_t budget = usable / movesToGo + (inc * 8) / 10;
-        budget = std::min(budget * 2, usable * 8 / 10);
-        if (budget < 1) budget = 1;
+        clockBudget(remaining, inc, p.movestogo, moveOverheadMs, optimalMsOut, hardMsOut);
 
         depthOut = (p.depth > 0) ? std::min(p.depth, MAX_SEARCH_DEPTH) : MAX_SEARCH_DEPTH;
-        timeMsOut = budget;
         return;
     }
     depthOut = MAX_SEARCH_DEPTH;
-    timeMsOut = HUGE_TIME_MS;
+    hardMsOut = optimalMsOut = HUGE_TIME_MS;
 }
 
 GoParams parseGo(const std::vector<std::string>& tokens) {
@@ -256,16 +286,17 @@ void applySetOption(const vector<string>& tokens){
     if (tokens.size() < 5) return;
     if (tokens[1] != "name") return;
 
-    string name = tokens[2];
-    // value token index: find "value"
+    // the name may contain spaces ("Move Overhead"): everything between "name" and "value"
+    string name;
     size_t valueIdx = 0;
-    for (size_t i = 3; i < tokens.size(); i++){
-        if (tokens[i] == "value" && i + 1 < tokens.size()){
-            valueIdx = i + 1;
+    for (size_t i = 2; i < tokens.size(); i++){
+        if (tokens[i] == "value"){
+            if (i + 1 < tokens.size()) valueIdx = i + 1;
             break;
         }
+        name += (name.empty() ? "" : " ") + tokens[i];
     }
-    if (valueIdx == 0) return;
+    if (valueIdx == 0 || name.empty()) return;
 
     if (name == "Threads"){
         stopSearchAndJoin();
@@ -276,6 +307,8 @@ void applySetOption(const vector<string>& tokens){
         stopSearchAndJoin();
         int mb = stoi(tokens[valueIdx]);
         resizeTT(mb);
+    } else if (name == "Move Overhead" || name == "MoveOverhead"){ // alias: no space to quote on a command line
+        moveOverheadMs = std::clamp<int64_t>(stoll(tokens[valueIdx]), 0, MAX_MOVE_OVERHEAD_MS);
     }
 }
 
@@ -293,6 +326,8 @@ void initUCI(){
             cout << "id author Pratham Mahajan\n";
             cout << "option name Threads type spin default 1 min 1 max 256\n";
             cout << "option name Hash type spin default 16 min 1 max 4096\n";
+            cout << "option name Move Overhead type spin default " << DEFAULT_MOVE_OVERHEAD_MS
+                 << " min 0 max " << MAX_MOVE_OVERHEAD_MS << "\n";
             cout << "option name Ponder type check default false\n";
             cout << "uciok"<<endl;
         }
@@ -314,10 +349,10 @@ void initUCI(){
             shared.infinite = p.infinite;
             shared.useSoftLimit = p.movetime < 0;
             int depth;
-            int64_t timeMs;
-            computeSearchBudget(p,Color(board.sideToMove), depth, timeMs,board);
+            int64_t hardMs, optimalMs;
+            computeSearchBudget(p,Color(board.sideToMove), depth, hardMs, optimalMs, board);
             shared.isPondering.store(ponder);
-            launchSearch(depth, timeMs, board);
+            launchSearch(depth, hardMs, optimalMs, board);
         }
         else if(cmd=="setoption"){
             applySetOption(tokens);

@@ -18,6 +18,10 @@ PERFT = [
 BAD_INPUT = [
     "setoption name Hash value abc",
     "setoption name Threads value 99999999999999999999",
+    "setoption name Move Overhead value abc",
+    "setoption name Move Overhead value 99999999999999999999",
+    "setoption name Move Overhead value -50",
+    "setoption name Move Overhead",
     "go depth x",
     "go perft 0",
     "go perft -3",

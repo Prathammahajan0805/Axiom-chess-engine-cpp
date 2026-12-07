@@ -143,7 +143,7 @@ UCI is a line-oriented text protocol: type one command per line. The engine read
 
 | Command | Behaviour |
 |---|---|
-| `uci` | Prints `id name Axiom 1.0`, `id author Pratham Mahajan`, the three options below, then `uciok` |
+| `uci` | Prints `id name Axiom 1.0`, `id author Pratham Mahajan`, the four options below, then `uciok` |
 | `isready` | Replies `readyok` |
 | `ucinewgame` | Stops any search, resets to the start position, clears the transposition table and the per-thread history tables |
 | `position startpos [moves ...]` | Sets the start position, then applies the given moves |
@@ -151,7 +151,7 @@ UCI is a line-oriented text protocol: type one command per line. The engine read
 | `go ...` | Starts a search (see [Search limits](#search-limits)). The search runs on background threads, so the engine stays responsive to `stop` |
 | `stop` | Stops the search; the engine prints `bestmove` |
 | `ponderhit` | Switches a pondering search to normal time control |
-| `setoption name <Name> value <V>` | Stops any search, then sets `Threads` or `Hash` |
+| `setoption name <Name> value <V>` | Stops any search, then sets `Threads`, `Hash` or `Move Overhead` |
 | `quit` | Stops any running search and exits. Closing standard input does the same |
 | `bench [depth]` | Runs perft from the current position (default depth 7) and prints the divide, nodes per second and node count |
 
@@ -163,9 +163,10 @@ UCI is a line-oriented text protocol: type one command per line. The engine read
 |---|---|---|---|---|
 | `Threads` | spin | 1 | 1 to 256 | Number of search threads |
 | `Hash` | spin | 16 | 1 to 4096 | Transposition-table size in MB (rounded down to a power-of-two number of 64-byte clusters). If the memory cannot be allocated, the old table is kept |
+| `Move Overhead` | spin | 30 | 0 to 5000 | Milliseconds per move reserved for the GUI, pipes and OS. Set it at least as high as the latency you measure between `go` and the GUI receiving `bestmove`; see [Time management](#time-management) |
 | `Ponder` | check | false | n/a | Declared for GUI compatibility; see [Pondering](#pondering) |
 
-`setoption` expects the option name to be a single word (`Threads`, `Hash`), which matches the options currently offered.
+Option names may contain spaces (`Move Overhead`); `MoveOverhead` is accepted as an alias for command lines that cannot quote a space.
 
 ### Search limits
 
@@ -174,7 +175,7 @@ UCI is a line-oriented text protocol: type one command per line. The engine read
 | Parameter | Meaning |
 |---|---|
 | `depth N` | Search to N plies. With no clock given, there is no time limit |
-| `movetime T` | Search for T milliseconds (ends sooner only if depth 64 is reached) |
+| `movetime T` | Search for T milliseconds, less `Move Overhead` (at most half of T is held back), so the move arrives inside T. Ends sooner only if depth 64 is reached |
 | `wtime` / `btime` | Remaining clock time (ms) for White / Black |
 | `winc` / `binc` | Increment per move (ms) |
 | `movestogo N` | Moves until the next time control (default assumption: 30) |
@@ -198,6 +199,7 @@ id name Axiom 1.0
 id author Pratham Mahajan
 option name Threads type spin default 1 min 1 max 256
 option name Hash type spin default 16 min 1 max 4096
+option name Move Overhead type spin default 30 min 0 max 5000
 option name Ponder type check default false
 uciok
 > setoption name Hash value 64
@@ -462,22 +464,25 @@ On a beta cutoff, the cutting quiet move gets a history bonus of `depth²` (usin
 Budget (`uci.cpp`, `computeSearchBudget`), for clock-based `go`:
 
 ```
-usable = max(remaining − 30 ms, 0)
-budget = usable / movestogo (default 30)  +  0.8 × increment
-budget = min(2 × budget, 0.8 × usable)             (never below 1 ms)
+mtg      = movestogo (default 30, capped at 50)
+pool     = remaining + increment × (mtg − 1) − MoveOverhead × (mtg + 2)     (at least 1 ms)
+optimal  = pool / mtg                                                       (at least 1 ms)
+hard     = min(3 × optimal, (remaining − MoveOverhead) / 2)                 (at least 1 ms)
 ```
 
-This budget is the hard limit.
+`optimal` is the base for the soft limit and `hard` is the point where the search is aborted. The overhead is charged for every move still to be played, not once, so when the increment cannot pay for it the pool shrinks and the engine plays faster instead of draining the clock toward zero. The last `Move Overhead` ms are never spent, and a single move never takes more than half of what is left.
 
-`movetime` uses the given time as the limit and skips the soft-limit and easy-move checks. `depth` alone and `infinite` search without a clock.
+`Move Overhead` (default 30 ms) is the per-move time the GUI, pipes and OS need on top of the search. If games are lost on time, measure the real delay between `go` and the GUI receiving `bestmove` and set the option at least that high; a delay larger than the overhead is paid out of the clock on every move.
 
-For clock-based searches, after every completed iteration thread 0 recomputes a **soft limit** (`computeSoftLimit`) as the base budget multiplied by:
+`movetime T` searches for `T − min(Move Overhead, T/2)` ms with no soft limit or easy-move exit. `depth` alone and `infinite` search without a clock.
+
+For clock-based searches, after every completed iteration thread 0 recomputes a **soft limit** (`computeSoftLimit`) as `optimal` multiplied by:
 
 - a **stability factor** (1.5 → 0.75) depending on how many iterations in a row the best move has stayed the same,
 - a **score-trend factor** (higher when the score drops, slightly higher when it jumps up),
 - a **node-share factor** (lower when the best move consumed most of the iteration's nodes),
 
-clamped between 40% of the base budget and the hard limit. Because the hard limit equals the base budget, the factors can shorten a move but not lengthen it. The search also stops early on an **"easy move"** (depth ≥ 6, best move stable for ≥ 4 iterations, best move ahead of the second-best by > 50 cp, and ≥ 50% of the base budget used). The hard limit is polled inside the search every 2048 nodes by thread 0. A 30 ms move overhead is reserved from the clock.
+clamped between 40% of `optimal` and the hard limit, so a move can run past `optimal` (up to 3×) when the position is unstable. The search also stops early on an **"easy move"** (depth ≥ 6, best move stable for ≥ 4 iterations, best move ahead of the second-best by > 50 cp, and ≥ 50% of `optimal` used). The hard limit is polled inside the search every 2048 nodes by thread 0.
 
 ### Multithreading
 
@@ -628,7 +633,7 @@ g++ -O2 -std=c++17 main.cpp board.cpp -o legacy
 
 ## Known limitations
 
-1. **Time safety.** 30 ms is reserved from the clock, but time forfeits were still seen in testing at 4s+0.04s. Test at your time control before relying on it. `movetime` reserves no margin.
+1. **Time safety.** The clock budget charges `Move Overhead` (default 30 ms) for every remaining move, but the engine cannot measure your GUI's real latency. If the delay between `go` and the GUI receiving `bestmove` is larger than the option, that difference is paid out of the clock on every move and short games can still be lost on time. Measure it and raise `Move Overhead`. In single-thread self-play at 4s+0.04s with simulated latency, the default of 30 ms lost 5 of 6 games at 35 ms latency and none at 20 ms, while 50 ms lost none at 35 ms latency. Check your own time control for losses on time before relying on a result.
 2. **Search gaps.** Quiescence does not use the transposition table or search non-capture promotions. The `nodes` and `nps` values in `info` lines are for thread 0 only. No `hashfull` is reported.
 3. **Unsupported:** `go nodes`, `go mate`, `go searchmoves`, `debug`, `register`, `MultiPV`, `UCI_Chess960`.
 4. **Not implemented:** opening book, endgame tablebases, NNUE.

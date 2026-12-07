@@ -3,3 +3,5 @@ bitboards/chess.exe
 /chess.exe
 /chess_spinlock.exe
 /new_patch.patch
+/engines
+/chess-attacks.gcda
