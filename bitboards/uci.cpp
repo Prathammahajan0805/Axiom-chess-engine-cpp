@@ -25,6 +25,13 @@ GoParams p;
 static int numThreads = 1;
 static SharedState shared;
 static std::vector<SearchThread> threadContexts;
+
+// Every line the engine prints goes through here, under the same mutex the search threads use for
+// their `info` lines, so lines from different threads can never be interleaved.
+static void say(const std::string& text){
+    std::lock_guard<std::mutex> lock(shared.outputMutex);
+    std::cout << text << std::endl;
+}
 static std::thread dispatcherThread;
 
 using namespace std;
@@ -67,7 +74,9 @@ void launchSearch(int depth, int64_t hardMs, int64_t optimalMs, Board& board){
     newTTSearch();
     //init the shared state
     shared.stopSearch.store(false);
-    shared.startTime = std::chrono::steady_clock::now();
+    shared.startNs.store(nowNs(), std::memory_order_relaxed);
+    for (auto& c : shared.nodeCounts) c.store(0, std::memory_order_relaxed);
+    shared.activeThreads.store(numThreads, std::memory_order_relaxed);
     shared.timeLimitMs = hardMs;
     shared.optimalTimeMs = optimalMs;
     shared.softLimitMs.store(optimalMs);
@@ -114,7 +123,7 @@ void launchSearch(int depth, int64_t hardMs, int64_t optimalMs, Board& board){
                 if (replies.moves[i].moveInfo == best.pvTable[0][1].moveInfo)
                     output += " ponder " + moveToUci(replies.moves[i]);
         }
-        std::cout << output << std::endl;
+        say(output);
     });
 }
 
@@ -255,14 +264,14 @@ void applyPositionCommand(const vector<string>& tokens, Board& board){
             ind++;
         }
         if(!isValidFEN(fen)){
-            cout<<"info string invalid FEN, position unchanged"<<endl;
+            say("info string invalid FEN, position unchanged");
             return;
         }
         Board candidate=board;
         candidate.loadFEN(fen);
         // the side that just moved cannot be left in check
         if(isInCheck(Color(candidate.sideToMove^1),candidate)){
-            cout<<"info string illegal position, position unchanged"<<endl;
+            say("info string illegal position, position unchanged");
             return;
         }
         board=candidate;
@@ -297,17 +306,19 @@ void applySetOption(const vector<string>& tokens){
         name += (name.empty() ? "" : " ") + tokens[i];
     }
     if (valueIdx == 0 || name.empty()) return;
+    // the UCI spec says option names are case-insensitive
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c){ return (char)std::tolower(c); });
 
-    if (name == "Threads"){
+    if (name == "threads"){
         stopSearchAndJoin();
         int n = stoi(tokens[valueIdx]);
         numThreads = std::clamp(n, 1, 256);
         threadContexts.clear(); // new thread count: start from fresh history tables
-    } else if (name == "Hash"){
+    } else if (name == "hash"){
         stopSearchAndJoin();
         int mb = stoi(tokens[valueIdx]);
         resizeTT(mb);
-    } else if (name == "Move Overhead" || name == "MoveOverhead"){ // alias: no space to quote on a command line
+    } else if (name == "move overhead" || name == "moveoverhead"){ // alias: no space to quote on a command line
         moveOverheadMs = std::clamp<int64_t>(stoll(tokens[valueIdx]), 0, MAX_MOVE_OVERHEAD_MS);
     }
 }
@@ -322,17 +333,17 @@ void initUCI(){
         const string cmd=tokens.front();
         try{
         if(cmd=="uci"){
-            cout << "id name Axiom 1.0\n";
-            cout << "id author Pratham Mahajan\n";
-            cout << "option name Threads type spin default 1 min 1 max 256\n";
-            cout << "option name Hash type spin default 16 min 1 max 4096\n";
-            cout << "option name Move Overhead type spin default " << DEFAULT_MOVE_OVERHEAD_MS
-                 << " min 0 max " << MAX_MOVE_OVERHEAD_MS << "\n";
-            cout << "option name Ponder type check default false\n";
-            cout << "uciok"<<endl;
+            say("id name Axiom 1.0\n"
+                "id author Pratham Mahajan\n"
+                "option name Threads type spin default 1 min 1 max 256\n"
+                "option name Hash type spin default 16 min 1 max 4096\n"
+                "option name Move Overhead type spin default " + std::to_string(DEFAULT_MOVE_OVERHEAD_MS) +
+                " min 0 max " + std::to_string(MAX_MOVE_OVERHEAD_MS) + "\n"
+                "option name Ponder type check default false\n"
+                "uciok");
         }
         else if(cmd=="isready"){
-            cout<<"readyok"<<endl;
+            say("readyok");
         }
         else if(cmd=="ucinewgame"){
             stopSearchAndJoin();
@@ -363,7 +374,12 @@ void initUCI(){
         else if(cmd=="quit"){
             break;
         }else if(cmd=="ponderhit"){
-            shared.isPondering.store(false);
+            // the opponent played the expected move: our own time starts now, not when pondering began
+            // (restart the clock first, so a search thread never sees "not pondering" with the old start)
+            if (shared.isPondering.load()) {
+                shared.startNs.store(nowNs(), std::memory_order_relaxed);
+                shared.isPondering.store(false);
+            }
         }
         else if(cmd=="bench"){
             int benchDepth=7;
@@ -373,7 +389,7 @@ void initUCI(){
             if(benchDepth>0) bench(board,benchDepth);
         }
         }catch(const std::exception&){
-            cout<<"info string could not execute: "<<line<<endl;
+            say("info string could not execute: " + line);
         }
     }
     stopSearchAndJoin(); // also covers stdin closing without 'quit'

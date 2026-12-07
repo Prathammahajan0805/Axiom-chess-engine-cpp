@@ -54,9 +54,15 @@ bool isInsufficientMaterial(const Board &board) {
     return false;
 }
 
-bool isRepetition(const Board &board) {
+// A position that repeats inside the search tree (at or after the root) is scored as a draw straight
+// away: the opponent could force the repetition. A position that was already in the game history
+// before the root is only a draw once it would occur for the third time, as in the real rules.
+bool isRepetition(const Board &board, int rootPly) {
+    int seenBeforeRoot = 0;
     for (int i = board.ply - 2; i >= std::max(0, board.ply - board.halfMoveClock); i -= 2) {
-        if (board.hash == board.hashHistory[i]) return true;
+        if (board.hash != board.hashHistory[i]) continue;
+        if (i >= rootPly) return true;
+        if (++seenBeforeRoot >= 2) return true;
     }
     return false;
 }
@@ -73,8 +79,12 @@ int scoreFromTT(int score, int ply) {
     return score;
 }
 
+// Material the move can win outright: the captured piece plus the promotion bonus.
 int captureValue(const Move &move) {
-    return SEE_VALUE[getCapturedPiece(move) % 6];
+    int value = isCapture(move) ? SEE_VALUE[getCapturedPiece(move) % 6] : 0;
+    const int promo = getPromotionPiece(move);
+    if (promo != NO_PIECE) value += SEE_VALUE[promo % 6] - SEE_VALUE[WP];
+    return value;
 }
 
 void initLMR() {
@@ -96,7 +106,9 @@ void clearKillers(SearchThread &ctx) {
 // is constructed, i.e. on ucinewgame or after a Threads change (see launchSearch in uci.cpp).
 void initSearchThread(SearchThread &ctx, const Board &board) {
     ctx.board = board; //thanks to copy constructor
-    ctx.pht = PawnHashTable{}; // fresh per thread pawn hash table for this search
+    ctx.rootPly = board.ply; // history index of the root position (for repetition detection)
+    // ctx.pht is deliberately kept: its entries depend only on the pawn structure (full key is compared),
+    // so they stay valid between moves and the cache stays warm. It starts empty with the SearchThread.
 
     clearKillers(ctx); // killers are indexed by ply from the root, so they are stale after the root changes
     ctx.moveStack = {};
@@ -199,11 +211,10 @@ int scoreMove(SearchThread &ctx, const Move &move, int ply, const Board &board) 
 
 bool checkTime(SearchThread &ctx, SharedState &shared) {
     if ((ctx.nodes & 2047) != 0) return shared.stopSearch.load(std::memory_order_relaxed);
+    shared.nodeCounts[ctx.id].store(ctx.nodes, std::memory_order_relaxed);
 
     if (ctx.id == 0 && !shared.isPondering.load(std::memory_order_relaxed)) {
-        auto now = std::chrono::steady_clock::now();
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - shared.startTime).count();
-        if (elapsed >= shared.timeLimitMs) {
+        if (searchElapsedMs(shared) >= shared.timeLimitMs) {
             shared.stopSearch.store(true, std::memory_order_relaxed);
         }
     }
@@ -216,13 +227,35 @@ int quiescence(SearchThread &ctx, SharedState &shared, Board &board, int alpha, 
     if (checkTime(ctx, shared)) return 0;
 
     bool inCheck = isInCheck((Color)board.sideToMove, board);
-    MoveList moveList = inCheck ? generateMoves<ALL>(board) : generateMoves<CAPTURES>(board);
-    int standPat = eval(board, ctx.pht);
 
+    // Transposition table: any entry (even from a deeper main search) is at least as good as a
+    // quiescence result. Cut off only in null-window nodes so the PV is never taken from the table.
+    const int origAlpha = alpha;
+    TTData tt = {};
+    const bool ttHit = probe(board.hash, tt);
+    if (ttHit && beta - alpha == 1) {
+        const int ttScore = scoreFromTT(tt.score, ply);
+        if (tt.flag == EXACT ||
+            (tt.flag == LOWERBOUND && ttScore >= beta) ||
+            (tt.flag == UPPERBOUND && ttScore <= alpha))
+            return ttScore;
+    }
+    const Move ttMove = ttHit ? tt.bestMove : Move{0};
+    auto saveQ = [&](Move best, int score, TTFlag f) {
+        if (!shared.stopSearch.load(std::memory_order_relaxed))
+            store(board.hash, best, 0, scoreToTT(score, ply), f);
+    };
+
+    // stand pat first: most quiescence nodes end here, so generate moves only afterwards.
+    // (in check there is no stand pat, and the eval would not be used)
+    int standPat = 0;
     if (!inCheck) {
-        if (standPat >= beta) return beta;
+        standPat = eval(board, ctx.pht);
+        if (standPat >= beta) { saveQ(Move{0}, beta, LOWERBOUND); return beta; }
         if (standPat > alpha) alpha = standPat;
     }
+
+    MoveList moveList = inCheck ? generateMoves<ALL>(board) : generateMoves<CAPTURES>(board);
 
     if (moveList.count == 0) {
         if (inCheck) return -MATE_SCORE + ply;
@@ -233,12 +266,14 @@ int quiescence(SearchThread &ctx, SharedState &shared, Board &board, int alpha, 
     for (int i = 0; i < moveList.count; i++) {
         if (!inCheck) {
             scores[i] = getCaptureScore(ctx, moveList.moves[i], board);
+            if (ttMove.moveInfo != 0 && moveList.moves[i].moveInfo == ttMove.moveInfo) scores[i] += 1000000;
         } else {
             scores[i] = ctx.historyHeuristic[pieceColor(Piece(getMovedPiece(moveList.moves[i])))]
                                              [getFrom(moveList.moves[i])][getTo(moveList.moves[i])];
         }
     }
 
+    Move bestQ{0};
     for (int i = 0; i < moveList.count; i++) {
         int maxScoreMove = scores[i], ind = i;
         for (int j = i; j < moveList.count; j++) {
@@ -257,25 +292,29 @@ int quiescence(SearchThread &ctx, SharedState &shared, Board &board, int alpha, 
         int score = -quiescence(ctx, shared, board, -beta, -alpha, ply + 1);
         unMakeMove(board);
 
-        if (score >= beta) return beta;
-        if (score > alpha) alpha = score;
+        if (score >= beta) { saveQ(moveList.moves[i], beta, LOWERBOUND); return beta; }
+        if (score > alpha) { alpha = score; bestQ = moveList.moves[i]; }
     }
+    saveQ(bestQ, alpha, alpha > origAlpha ? EXACT : UPPERBOUND);
     return alpha;
 }
 
 int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int ply,
            int alpha, int beta, bool isPV, Move excludedMove = Move{0}) {
-    ctx.nodes++;
+    if (depth > 0) ctx.nodes++; // a leaf is counted by quiescence(), not twice
     if (ply < MAX_PLY) ctx.pvLength[ply] = ply;
     if (ply >= MAX_PLY - 1) return eval(board, ctx.pht);
     if (checkTime(ctx, shared) ||
-        (ply > 0 && (isRepetition(board) || board.halfMoveClock >= 100)) ||
+        (ply > 0 && (isRepetition(board, ctx.rootPly) || board.halfMoveClock >= 100)) ||
         (ply > 0 && isInsufficientMaterial(board)))
         return 0;
 
     alpha = std::max(alpha, -MATE_SCORE + ply);
     beta = std::min(beta, MATE_SCORE - ply - 1);
     if (alpha >= beta) return alpha;
+
+    // leaf: quiescence works out check status and the static eval itself, so do not do it here as well
+    if (depth <= 0) return quiescence(ctx, shared, board, alpha, beta, ply);
 
     bool isCheck = isInCheck((Color)board.sideToMove, board);
 
@@ -312,8 +351,6 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         }
     }
 
-    if (depth == 0) return quiescence(ctx, shared, board, alpha, beta, ply);
-
     Move bestMove{0};
     TTData entry={};
     bool hasEntry=probe(board.hash,entry);
@@ -345,7 +382,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         }
     }
 
-    if (!hasEntry && depth >= 4 && !isCheck) {
+    if ((!hasEntry || entry.depth <= 0) && depth >= 4 && !isCheck) {
         depth -= 1;
     }
 
@@ -373,13 +410,8 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         return DRAW_SCORE;
     }
 
-    std::array<int, 256> scores;
-    for (int i = 0; i < moveList.count; i++) {
-        if (moveList.moves[i].moveInfo == ttMove.moveInfo) scores[i] = TTMOVE_SCORE;
-        else scores[i] = scoreMove(ctx, moveList.moves[i], ply, board);
-    }
-
-    // null move pruning
+    // null move pruning (before scoring the moves: scoring runs SEE on every capture, wasted on a cutoff;
+    // the moves are already generated so a stalemate is still caught above)
     if (depth >= 3 && ply != 0 && !isCheck && hasNonePawnPieces(board) && beta < MATE_SCORE - 1000) {
         makeNullMove(board);
         int R = 2 + depth / 6;
@@ -387,6 +419,12 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         unmakeNullMove(board);
         if (shared.stopSearch.load(std::memory_order_relaxed)) return 0;
         if (score >= beta) return beta;
+    }
+
+    std::array<int, 256> scores;
+    for (int i = 0; i < moveList.count; i++) {
+        if (moveList.moves[i].moveInfo == ttMove.moveInfo) scores[i] = TTMOVE_SCORE;
+        else scores[i] = scoreMove(ctx, moveList.moves[i], ply, board);
     }
 
     int newDepth = depth - 1 + (isCheck ? 1 : 0);
@@ -420,7 +458,10 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         int moverColor = int(pieceColor(Piece(getMovedPiece(move))));
         quietHistory += ctx.historyHeuristic[moverColor][getFrom(move)][getTo(move)];
 
-        bool pruningExempt = isTTMove || isKillerMove || isCounterMove || quietHistory > 4000;
+        // A checking move can be mate or lead to one, so it is never pruned by the rules below
+        // (they judge a move by static eval / SEE alone, which is blind to mate).
+        const bool givesCheckMove = givesCheck(board, move);
+        bool pruningExempt = isTTMove || isKillerMove || isCounterMove || quietHistory > 4000 || givesCheckMove;
 
         if (!isPV && !isCheck && !pruningExempt && depth <= 8 && bestScore > -MATE_SCORE + 1000 && isQuiet) {
             int lmpThreshold = 3 + 2 * depth * depth + (improving ? depth : 0);
@@ -449,25 +490,25 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         if (i == 0) {
             score = -search(ctx, shared, board, thisNewDepth, ply + 1, -beta, -alpha, isPV);
         } else {
-            bool neededScan = true;
-            bool givesCheck = isInCheck((Color)board.sideToMove, board);
 
-            if (depth >= 3 && i >= 3 && getCapturedPiece(move) == NO_PIECE && !isCheck && !givesCheck) {
+            // late-move reduction for quiet moves (captures and promotions are never reduced)
+            int searchDepth = thisNewDepth;
+            if (depth >= 3 && i >= 3 && isQuiet && !isCheck && !givesCheckMove) {
                 int red = reductionTable[std::min(depth, 63)][std::min(i, 63)];
                 red -= quietHistory / 8192;
                 if (!improving) red += 1;
                 red = std::clamp(red, 0, newDepth);
-                int reducedDepth = std::max(thisNewDepth - red, 0);
+                searchDepth = std::max(thisNewDepth - red, 0);
+            }
+            const bool reduced = searchDepth < thisNewDepth;
 
-                score = -search(ctx, shared, board, reducedDepth, ply + 1, -alpha - 1, -alpha, false);
-                neededScan = score > alpha;
-            }
-            if (neededScan) {
+            score = -search(ctx, shared, board, searchDepth, ply + 1, -alpha - 1, -alpha, false);
+            // a reduced search that beats alpha is verified at full depth (a move that was not reduced
+            // has already had its full-depth null-window search, so it is not repeated)
+            if (reduced && score > alpha)
                 score = -search(ctx, shared, board, thisNewDepth, ply + 1, -alpha - 1, -alpha, false);
-                if (score > alpha && score < beta) {
-                    score = -search(ctx, shared, board, thisNewDepth, ply + 1, -beta, -alpha, isPV);
-                }
-            }
+            if (score > alpha && score < beta)
+                score = -search(ctx, shared, board, thisNewDepth, ply + 1, -beta, -alpha, isPV);
         }
         unMakeMove(board);
 
@@ -553,11 +594,22 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
     else if (bestScore >= beta) flag = LOWERBOUND;
     else flag = EXACT;
 
-    if (!isCheck && getPromotionPiece(bestMove) == NO_PIECE)
+    // Only learn from results that say something about the static eval of this pawn structure:
+    // a score that is not a mate, not a partial singular-verification search, a quiet best move, and a
+    // bound that points the right way (a fail-high only proves score >= bestScore, so it cannot show
+    // the eval was too high; a fail-low only proves score <= bestScore).
+    // At a fail-low node no move beat alpha, so there is no real best move to be a capture or promotion.
+    const bool hasRealBestMove = flag != UPPERBOUND;
+    if (!isCheck && !excludedMove.moveInfo && bestMove.moveInfo != 0 &&
+        (!hasRealBestMove || (!isCapture(bestMove) && getPromotionPiece(bestMove) == NO_PIECE)) &&
+        std::abs(bestScore) < MATE_SCORE - 1000 &&
+        !(flag == LOWERBOUND && bestScore <= staticEval) &&
+        !(flag == UPPERBOUND && bestScore >= staticEval))
         updateCorrHist(ctx, board, depth, bestScore, staticEval);
 
     if (!excludedMove.moveInfo) {
-        store(board.hash, bestMove, depth, scoreToTT(bestScore, ply), flag);
+        // at a fail-low no move beat alpha: store no move (the table keeps an older one if it has it)
+        store(board.hash, flag == UPPERBOUND ? Move{0} : bestMove, depth, scoreToTT(bestScore, ply), flag);
     }
 
     return bestScore;
@@ -619,9 +671,12 @@ void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth){
             const bool useSoft = shared.useSoftLimit && !shared.isPondering.load();
             shared.softLimitMs.store(computeSoftLimit(ctx, shared, depth), std::memory_order_relaxed);
 
-            auto now = std::chrono::steady_clock::now();
-            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - shared.startTime).count();
-            uint64_t nps = elapsedMs > 0 ? (ctx.nodes * 1000) / elapsedMs : 0;
+            const int64_t elapsedMs = searchElapsedMs(shared);
+            // total over all threads (the other threads publish every 2048 nodes; this thread's own is exact)
+            uint64_t totalNodes = ctx.nodes;
+            for (int t = 1; t < shared.activeThreads.load(std::memory_order_relaxed); t++)
+                totalNodes += shared.nodeCounts[t].load(std::memory_order_relaxed);
+            uint64_t nps = elapsedMs > 0 ? (totalNodes * 1000) / elapsedMs : 0;
 
             std::string scoreStr;
             if (ctx.lastScore >= MATE_SCORE - 1000) {
@@ -634,17 +689,15 @@ void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth){
                 scoreStr = "cp " + std::to_string(ctx.lastScore);
             }
 
+            // build the whole line first and write it in one piece under the lock
+            std::string line = "info depth " + std::to_string(depth) + " score " + scoreStr +
+                               " nodes " + std::to_string(totalNodes) + " nps " + std::to_string(nps) +
+                               " hashfull " + std::to_string(hashfull()) +
+                               " time " + std::to_string(elapsedMs) + " pv";
+            for (int i = 0; i < ctx.pvLength[0]; i++) line += " " + moveToUci(ctx.pvTable[0][i]);
             {
                 std::lock_guard<std::mutex> lock(shared.outputMutex);
-                std::cout << "info depth " << depth
-                          << " score " << scoreStr
-                          << " nodes " << ctx.nodes
-                          << " nps " << nps
-                          << " time " << elapsedMs
-                          << " pv";
-                for (int i = 0; i < ctx.pvLength[0]; i++)
-                    std::cout << " " << moveToUci(ctx.pvTable[0][i]);
-                std::cout << std::endl;
+                std::cout << line << std::endl;
             }
 
             bool easyMove = depth >= 6 && ctx.bestMoveStability >= 4 &&

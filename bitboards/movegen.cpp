@@ -103,9 +103,9 @@ void generateCheckersAndPins(const Board &board, checkInfo &info){
 }
 template <GenType Type>
 void generatePawnMoves(MoveList &createMove, const Board &board, Color color, checkInfo &info){
-    Color opponentColor=color==WHITE?BLACK:WHITE;
     Bitboard opponents = color==WHITE? board.blackPieces:board.whitePieces;
     int myColOffset=color*6;
+    Color opponentColor=color==WHITE?BLACK:WHITE;
     int offset=opponentColor*6;
     int myKingSq=color==WHITE? board.whiteKingSquare:board.blackKingSquare;
 
@@ -127,7 +127,7 @@ void generatePawnMoves(MoveList &createMove, const Board &board, Color color, ch
     Bitboard promotionRank = (color == WHITE) ? RANK_8 : RANK_1;
     Bitboard promotion = single & promotionRank;
     single &= ~promotionRank;
-    if constexpr (Type==ALL || Type==QUITE){
+    if constexpr (Type==ALL || Type==QUIET){
         
         while(single){
             int to=popLSB(single);
@@ -211,7 +211,6 @@ template <GenType Type>
 void generateKnightMoves(MoveList &createMove, checkInfo &info,const Board &board){
     Color color=(Color) board.sideToMove;
     int myColOff=color*6;
-    Color opponentColor=color==WHITE?BLACK:WHITE;
     Bitboard knight=board.pieces[WN+myColOff];
     Bitboard myPieces=color==WHITE?board.whitePieces:board.blackPieces;
     Bitboard opponentPieces=color==WHITE?board.blackPieces:board.whitePieces;
@@ -222,7 +221,7 @@ void generateKnightMoves(MoveList &createMove, checkInfo &info,const Board &boar
 
         Bitboard moves=knightAttacks[sq] & ~(myPieces);
 
-        if constexpr (Type==ALL || Type ==QUITE){
+        if constexpr (Type==ALL || Type ==QUIET){
         //silent moves
         Bitboard silent=moves & ~(opponentPieces);
         silent &= info.checkMask;
@@ -245,7 +244,7 @@ void generateKnightMoves(MoveList &createMove, checkInfo &info,const Board &boar
     }
 }
 template <GenType Type>
-void generateKingMoves(MoveList &createMove, checkInfo &info,const Board& board){
+void generateKingMoves(MoveList &createMove, checkInfo & /*info*/,const Board& board){
     Color color=(Color) board.sideToMove;
     Color attacker=(Color)(color^1);
     int myColOff=color*6;
@@ -260,7 +259,7 @@ void generateKingMoves(MoveList &createMove, checkInfo &info,const Board& board)
 
         
         //silent moves
-        if constexpr (Type==ALL || Type==QUITE){
+        if constexpr (Type==ALL || Type==QUIET){
         Bitboard silent=moves & ~(enemyPieces);
         while(silent){
             int to =popLSB(silent);
@@ -328,7 +327,7 @@ void generateSlidingPieces(MoveList &createMove, Piece piece, checkInfo &info,co
 
             moves &=info.checkMask;
 
-            if constexpr (Type==ALL || Type== QUITE){
+            if constexpr (Type==ALL || Type== QUIET){
             Bitboard silent=moves & ~enemyPieces;
             while(silent){
                 int to=popLSB(silent);
@@ -357,7 +356,7 @@ void generateSlidingPieces(MoveList &createMove, Piece piece, checkInfo &info,co
 
             moves &=info.checkMask;
 
-            if constexpr (Type==ALL || Type== QUITE){
+            if constexpr (Type==ALL || Type== QUIET){
                 Bitboard silent=moves & ~enemyPieces;
                 while(silent){
                     int to=popLSB(silent);
@@ -411,4 +410,39 @@ bool hasNonePawnPieces(const Board &board){
 }
 template MoveList generateMoves<ALL>(const Board&);
 template MoveList generateMoves<CAPTURES>(const Board&);
-template MoveList generateMoves<QUITE>(const Board&);
+template MoveList generateMoves<QUIET>(const Board&);
+// Does `move` give check? Decided without making the move: direct checks (including promotions),
+// discovered checks, en passant and the castling rook.
+bool givesCheck(const Board &board, const Move &move) {
+    const Color us = (Color)board.sideToMove;
+    const int from = getFrom(move), to = getTo(move);
+    const int ksq = (us == WHITE) ? board.blackKingSquare : board.whiteKingSquare;
+    const Bitboard kingBB = 1ULL << ksq;
+    const int own = (us == WHITE) ? 0 : 6;
+    Bitboard occ = (board.occupied & ~(1ULL << from)) | (1ULL << to);
+    Bitboard vacated = 1ULL << from;
+    int rookTo = -1;
+    if (isEnPassant(move)) occ &= ~(1ULL << (us == WHITE ? to - 8 : to + 8));
+    if (isCastle(move)) {
+        const int rookFrom = (to == from + 2) ? to + 1 : to - 2;
+        rookTo = (to == from + 2) ? to - 1 : to + 1;
+        occ = (occ & ~(1ULL << rookFrom)) | (1ULL << rookTo);
+        vacated |= 1ULL << rookFrom;
+    }
+    const int promo = getPromotionPiece(move);
+    const int type = ((promo != NO_PIECE) ? promo : getMovedPiece(move)) % 6;
+    switch (type) {
+        case 0: if (pawnAttacks[us][to] & kingBB) return true; break;
+        case 1: if (knightAttacks[to] & kingBB) return true; break;
+        case 2: if (getBishopAttacks(to, occ) & kingBB) return true; break;
+        case 3: if (getRookAttacks(to, occ) & kingBB) return true; break;
+        case 4: if ((getBishopAttacks(to, occ) | getRookAttacks(to, occ)) & kingBB) return true; break;
+        default: break;
+    }
+    if (rookTo >= 0 && (getRookAttacks(rookTo, occ) & kingBB)) return true;
+    const Bitboard rq = (board.pieces[WR + own] | board.pieces[WQ + own]) & ~vacated;
+    const Bitboard bq = (board.pieces[WB + own] | board.pieces[WQ + own]) & ~vacated;
+    if (getRookAttacks(ksq, occ) & rq) return true;
+    if (getBishopAttacks(ksq, occ) & bq) return true;
+    return false;
+}

@@ -5,3 +5,6 @@ bitboards/chess.exe
 /new_patch.patch
 /engines
 /chess-attacks.gcda
+/matches
+/logs
+/chess-old.exe

@@ -12,12 +12,22 @@
 #include <vector>
 
 constexpr int MAX_PLY = 128;
+// monotonic clock in nanoseconds
+inline int64_t nowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 struct SharedState {
     std::atomic<bool> stopSearch{false};
-    std::chrono::steady_clock::time_point startTime;
+    // when the clock the time limits are measured from started; atomic because `ponderhit` (UCI thread)
+    // restarts it while search thread 0 reads it
+    std::atomic<int64_t> startNs{0};
     int64_t timeLimitMs   = 0;
     int64_t optimalTimeMs = 0;
     std::atomic<int64_t> softLimitMs{0};
+    // nodes searched so far by every thread, published every 2048 nodes, so thread 0 can report the total
+    std::array<std::atomic<uint64_t>, 256> nodeCounts{};
+    std::atomic<int> activeThreads{1};
     std::mutex outputMutex;
     bool useSoftLimit = true; // false for movetime
     bool infinite = false;
@@ -26,6 +36,7 @@ struct SharedState {
 
 struct SearchThread {
     int id = 0;
+    int rootPly = 0; // board.ply at the root of the current search
     Board board;
     PawnHashTable pht; // own instance per thread - eval() takes this by reference, never shared
 
@@ -65,6 +76,11 @@ struct SearchThread {
     int lastScore     = 0;
     int completedDepth = 0;
 };
+
+// milliseconds since the search clock (re)started
+inline int64_t searchElapsedMs(const SharedState &shared) {
+    return (nowNs() - shared.startNs.load(std::memory_order_relaxed)) / 1000000;
+}
 
 // setup / lifecycle
 void initLMR();                                // clears TT etc, call once at engine start / ucinewgame

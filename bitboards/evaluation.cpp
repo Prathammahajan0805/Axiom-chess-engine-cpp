@@ -437,7 +437,7 @@ void evalPawnsCached(const Board &board, PawnHashTable &pht,
 }
 
 void evalMobility(Color color, std::array<int, 2> &middlegame, std::array<int, 2> &endgame, const Board &board) {
-    int myOff = color * 6, oppOff = (color ^ 1) * 6;
+    int myOff = color * 6;
     Bitboard ownPieces = 0;
     for (int p = WP; p <= WK; p++) ownPieces |= board.pieces[p + myOff];
 
@@ -506,7 +506,7 @@ bool isOutpost(int sq, Color color, const Board &board) {
 }
 
 void evalOutposts(Color color, std::array<int, 2> &middlegame, std::array<int, 2> &endgame, const Board &board) {
-    int myOff = color * 6, oppOff = (color ^ 1) * 6;
+    int myOff = color * 6;
 
     Bitboard knights = board.pieces[WN + myOff];
     while (knights) {

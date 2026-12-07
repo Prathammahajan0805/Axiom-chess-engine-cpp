@@ -123,6 +123,8 @@ void store(uint64_t hash, Move bestMove, int depth, int score, TTFlag flag)
                                          unpackDepth(data), unpackFlag(data), generation));
                 return;
             }
+            // a node without a best move (fail-low) must not wipe the move already stored for it
+            if (bestMove.moveInfo == 0) bestMove = unpackMove(data);
             target = &e;
             break;
         }
@@ -154,4 +156,19 @@ void clearTT()
         }
 
     TT_GENERATION.store(0, std::memory_order_relaxed);
+}
+int hashfull()
+{
+    if (TT_Table == nullptr) return 0;
+
+    const uint8_t generation = TT_GENERATION.load(std::memory_order_relaxed);
+    const uint64_t clusters = std::min<uint64_t>(TT_CLUSTER_COUNT, 250); // 250 clusters x 4 entries = 1000 entries
+    int used = 0;
+    for (uint64_t i = 0; i < clusters; i++)
+        for (const TTEntry& e : TT_Table[i].entries)
+        {
+            const uint64_t data = e.data.load(std::memory_order_relaxed);
+            if (data != 0 && unpackGen(data) == generation) used++;
+        }
+    return static_cast<int>(used * 1000 / (clusters * CLUSTER_SIZE));
 }

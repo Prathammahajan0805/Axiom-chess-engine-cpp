@@ -44,7 +44,7 @@ The engine speaks the [Universal Chess Interface](https://www.shredderchess.com/
 | Area | What is implemented |
 |---|---|
 | **Board** | 12 piece bitboards + white/black/occupied bitboards, 64-square mailbox (`pieceOn`), FEN loading, piece-placement FEN export, incremental Zobrist and pawn hashes |
-| **Move generation** | Fully **legal** generation (no pseudo-legal filtering): checker/pin detection, check masks, pin rays, en-passant discovered-check test, castling rules, all four promotion pieces; generation modes `ALL`, `CAPTURES`, `QUITE` (quiet) |
+| **Move generation** | Fully **legal** generation (no pseudo-legal filtering): checker/pin detection, check masks, pin rays, en-passant discovered-check test, castling rules, all four promotion pieces; generation modes `ALL`, `CAPTURES`, `QUIET` (quiet) |
 | **Sliding attacks** | Magic bitboards for rooks and bishops with precomputed magic numbers; `line[][]` and `between[][]` lookup tables |
 | **Search** | Iterative deepening, aspiration windows, principal-variation search, quiescence search, triangular PV table, mate-distance pruning |
 | **Pruning / reductions** | Null-move pruning, reverse futility, razoring, ProbCut, futility pruning, late-move pruning, SEE pruning, late-move reductions, internal iterative reduction |
@@ -166,7 +166,7 @@ UCI is a line-oriented text protocol: type one command per line. The engine read
 | `Move Overhead` | spin | 30 | 0 to 5000 | Milliseconds per move reserved for the GUI, pipes and OS. Set it at least as high as the latency you measure between `go` and the GUI receiving `bestmove`; see [Time management](#time-management) |
 | `Ponder` | check | false | n/a | Declared for GUI compatibility; see [Pondering](#pondering) |
 
-Option names may contain spaces (`Move Overhead`); `MoveOverhead` is accepted as an alias for command lines that cannot quote a space.
+Option names may contain spaces (`Move Overhead`) and are matched case-insensitively, as the UCI specification requires (`setoption name hash value 64` works); `MoveOverhead` is accepted as an alias for command lines that cannot quote a space.
 
 ### Search limits
 
@@ -220,8 +220,10 @@ Depth, score and move depend on the hardware and time given.
 At the end of each completed iteration, thread 0 prints one `info` line:
 
 ```
-info depth <d> score <cp <n> | mate <n>> nodes <n> nps <n> time <ms> pv <moves...>
+info depth <d> score <cp <n> | mate <n>> nodes <n> nps <n> hashfull <permille> time <ms> pv <moves...>
 ```
+
+`nodes` and `nps` are totals over all search threads (other threads publish their counts every 2048 nodes, so the figure can trail by a few thousand nodes). `hashfull` is sampled from the transposition table and counts only entries written by the current search. Every line is built as one string and written under a lock, so output from different threads never interleaves.
 
 Mate scores are reported as `mate N` (in moves), centipawn scores as `cp N`. The final line is `bestmove <move> [ponder <move>]`, where the ponder move is the second move of the principal variation. It is left out when there is no legal second move belonging to the chosen best move.
 
@@ -342,7 +344,7 @@ Queries are single table lookups: `getRookAttacks(sq, occ)` and `getBishopAttack
 
 1. **Checkers and pins** (`generateCheckersAndPins`): finds all pieces giving check to the side-to-move's king, builds a `checkMask` (all squares if not in check; the checker plus the ray between if single check; empty if double check), and computes the `pinned` set with a `pinRay[sq]` for each pinned piece.
 2. **Double check:** only king moves are generated.
-3. **Piece generators** are templated on `GenType` (`ALL`, `CAPTURES`, `QUITE`) so quiescence search can ask for captures only. Castling and non-capture promotions belong to the quiet group.
+3. **Piece generators** are templated on `GenType` (`ALL`, `CAPTURES`, `QUIET`) so quiescence search can ask for captures only. Castling and non-capture promotions belong to the quiet group.
    - *Pawns:* single/double pushes, captures, en passant, and promotions to knight, bishop, rook and queen (including capture-promotions). En passant additionally tests whether removing both pawns exposes the king to a rook/bishop/queen along a rank or diagonal.
    - *Knights / sliders:* masked by `checkMask` and restricted to the pin ray when pinned (a pinned knight cannot move).
    - *King:* destination squares are tested with `isSquareAttacked` using an occupancy that has the king removed from its origin (so the king cannot "hide" behind itself on a slider's ray). Castling checks rights, empty squares between king and rook, that the king is not in check, and that the squares it crosses/lands on are not attacked.
@@ -399,7 +401,7 @@ An empty slot has `data == 0`.
 
 ### Static exchange evaluation (SEE)
 
-`see.cpp` evaluates a capture sequence on one square without making moves. It uses the iterative "swap list" algorithm: repeatedly add the least valuable attacker for the side to move, update the occupancy (which uncovers x-ray sliders behind captured/moving pieces), and at the end negamax the gain list backwards. Handles en-passant removal and avoids capturing with the king into a defended square. A quiet move starts with a gain of zero. Promotion value is not counted.
+`see.cpp` evaluates a capture sequence on one square without making moves. It uses the iterative "swap list" algorithm: repeatedly add the least valuable attacker for the side to move, update the occupancy (which uncovers x-ray sliders behind captured/moving pieces), and at the end negamax the gain list backwards. Handles en-passant removal and avoids capturing with the king into a defended square. A quiet move starts with a gain of zero. Promotions are counted: a promoting move gains (new piece − pawn), and the promoted piece is what the opponent then captures. The swap list is resolved exactly (no sign-only early exit), so the returned value is the true exchange value, and `seeGE` agrees with it for every threshold.
 
 Values: pawn 100, knight 320, bishop 330, rook 500, queen 900, king 0 (`SEE_VALUE[]`). `seeGE(board, move, threshold)` is the convenience predicate used throughout the search.
 
@@ -411,14 +413,14 @@ Implemented in `search.cpp`. Scores are in centipawns from the side to move's pe
 
 - **Iterative deepening** with **aspiration windows**: starts at ±25 cp around the previous score and doubles the failing side's window on a fail-low/fail-high.
 - **Principal-variation search (PVS):** first move with a full window, the rest with a null window and re-search if they beat alpha.
-- **Quiescence search:** stand-pat, captures only, including capture-promotions (all legal moves when in check), delta-style pruning (`standPat + captureValue + 200 < alpha`), and skipping captures with negative SEE. Non-capture promotions are not searched here.
+- **Quiescence search:** probes and stores the **transposition table** (depth-0 entries; any entry may cut off in null-window nodes, never in PV nodes; the TT capture is searched first); stand-pat is taken first (the static eval is not computed when in check), captures only, including capture-promotions (all legal moves when in check), delta-style pruning (`standPat + captureValue + 200 < alpha`), and skipping captures with negative SEE. Non-capture promotions are not searched here.
 - **Triangular PV table** for reporting the principal variation.
 - **Mate-distance pruning** to tighten the window around known mate distances.
 - **TT cutoffs** for `EXACT` / bound entries with sufficient depth (never at the root).
 
 **Draw detection**
 
-- *Repetition:* a position that already occurred once since the last capture or pawn move, in the game history or the search line, is scored as a draw.
+- *Repetition:* a position that repeats **inside the search tree** is a draw at its first repetition; a position that already occurred **before the root** (in the game history) needs a third occurrence, matching the real rule. Only the positions since the last capture or pawn move are compared.
 - *Fifty-move rule:* half-move clock ≥ 100.
 - *Insufficient material:* K vs K, K+minor vs K, and K+B vs K+B with same-coloured bishops. This is not applied at the root, so the engine still returns a move.
 
@@ -439,9 +441,9 @@ Implemented in `search.cpp`. Scores are in centipawns from the side to move's pe
 | **Late-move reductions** | depth ≥ 3, move index ≥ 3, quiet, not in check and not giving check. Base from table `0.75 + ln(depth)·ln(moveIndex)/2.25`, minus `history/8192`, plus 1 if not improving; re-searched at full depth if it beats alpha |
 | **"Improving" heuristic** | static eval compared with the eval two plies earlier; tightens/loosens pruning margins |
 
-Moves exempt from quiet pruning: the TT move, killers, the counter-move, and moves with strong history (> 4000).
+Moves exempt from quiet pruning: the TT move, killers, the counter-move, moves with strong history (> 4000), and **moves that give check** (decided without making the move by `givesCheck()`: direct, discovered, en-passant, promotion and castling-rook checks). Exempting checks is what lets the engine see quiet mates such as a queen sacrifice followed by a back-rank mate at shallow depth.
 
-**Static-eval correction history.** A table indexed by side to move and the low bits of the pawn hash (`2 × 16384` entries) learns the average error between the static eval and the search result, and adds it back (`eval + corr/256`) to the static evaluation used for pruning decisions. It is updated at the end of non-check nodes whose best move is not a promotion. Pawn captures update the pawn hash, so they select a different entry.
+**Static-eval correction history.** A table indexed by side to move and the low bits of the pawn hash (`2 × 16384` entries) learns the average error between the static eval and the search result, and adds it back (`eval + corr/256`) to the static evaluation used for pruning decisions. It is updated at the end of non-check nodes, but only when the search result is a trustworthy sample of the static-eval error: not when the result is a fail-low bound whose best move is a capture or promotion, and not when the position is a mate score. This keeps tactical noise out of the table. Pawn captures update the pawn hash, so they select a different entry.
 
 ### Move ordering and history heuristics
 
@@ -494,7 +496,8 @@ What carries over between moves depends on the table:
 | --- | --- |
 | Transposition table | Kept between moves; cleared on `ucinewgame` and on a `Hash` change |
 | Butterfly, continuation and capture history, counter-moves, pawn correction history | Kept between moves within a game; cleared on `ucinewgame` and when `Threads` changes |
-| Killers, PV table, move stack, node counters, time-management state, pawn hash table | Reset at the start of every `go` |
+| Killers, PV table, move stack, node counters, time-management state | Reset at the start of every `go` |
+| Pawn hash table | Kept between moves (entries are keyed by the pawn hash, so they stay valid); resized/cleared with the thread contexts |
 
 History values are bounded by the gravity update (clamped to ±16000), so entries learned earlier in a game fade as new results come in. Each thread keeps its own copy of these tables.
 
@@ -502,7 +505,7 @@ Thread 0 owns time management and prints `info` lines. When all threads finish, 
 
 ### Pondering
 
-`go ponder` starts a search that ignores the time limits and does not send `bestmove` until `ponderhit` or `stop`. `ponderhit` turns it into a normal timed search, with elapsed time counted from the `go ponder` command. `bestmove` carries a `ponder` move taken from the principal variation when a legal one is available.
+`go ponder` starts a search that ignores the time limits and does not send `bestmove` until `ponderhit` or `stop`. `ponderhit` turns it into a normal timed search, with the clock **restarted at the moment of `ponderhit`** (the time spent pondering was free, so the full budget is available). `bestmove` carries a `ponder` move taken from the principal variation when a legal one is available.
 
 ### Evaluation
 
@@ -634,7 +637,7 @@ g++ -O2 -std=c++17 main.cpp board.cpp -o legacy
 ## Known limitations
 
 1. **Time safety.** The clock budget charges `Move Overhead` (default 30 ms) for every remaining move, but the engine cannot measure your GUI's real latency. If the delay between `go` and the GUI receiving `bestmove` is larger than the option, that difference is paid out of the clock on every move and short games can still be lost on time. Measure it and raise `Move Overhead`. In single-thread self-play at 4s+0.04s with simulated latency, the default of 30 ms lost 5 of 6 games at 35 ms latency and none at 20 ms, while 50 ms lost none at 35 ms latency. Check your own time control for losses on time before relying on a result.
-2. **Search gaps.** Quiescence does not use the transposition table or search non-capture promotions. The `nodes` and `nps` values in `info` lines are for thread 0 only. No `hashfull` is reported.
+2. **Search gaps.** Quiescence does not search non-capture promotions. The static evaluation is recomputed in several terms instead of sharing attack sets (about three quarters of the run time is spent in the evaluation), which is the main remaining speed opportunity.
 3. **Unsupported:** `go nodes`, `go mate`, `go searchmoves`, `debug`, `register`, `MultiPV`, `UCI_Chess960`.
 4. **Not implemented:** opening book, endgame tablebases, NNUE.
 5. **Compiler:** GCC or Clang only.

@@ -41,4 +41,6 @@ void store(
 );
 
 void clearTT();
+// How full the table is, in permille, sampled from the first clusters (entries of older searches do not count)
+int hashfull();
 void resizeTT(int mb);

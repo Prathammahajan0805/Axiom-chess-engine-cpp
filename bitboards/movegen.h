@@ -29,4 +29,6 @@ bool isSquareAttacked(int sq,Color attacker,Bitboard occupied,const Board& board
 template<GenType Type>
 MoveList generateMoves(const Board& board);
 bool isInCheck(Color color,const Board& board);
+// true if the legal move `move` gives check (computed without making it)
+bool givesCheck(const Board &board, const Move &move);
 bool hasNonePawnPieces(const Board &board);

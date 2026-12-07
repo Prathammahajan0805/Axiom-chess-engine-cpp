@@ -1,6 +1,6 @@
 #include"zobrist.h"
 #include "bitboards.h"
-uint64_t state = 0x9E3779B97F4A7C15ULL;
+static uint64_t state = 0x9E3779B97F4A7C15ULL;
 Bitboard randomForCastling[16];   // 16 castling-right combinations
 Bitboard randomForEnPassant[8];   // One for each file (a-h)
 Bitboard randomForSide;           // Black to move

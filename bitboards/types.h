@@ -41,7 +41,7 @@ enum Castling : int {
 enum GenType{
     ALL,
     CAPTURES,
-    QUITE
+    QUIET
 };
 
 enum TTFlag{
