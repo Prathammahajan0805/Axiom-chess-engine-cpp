@@ -19,6 +19,9 @@ LDFLAGS = -pthread -flto=auto
 ifeq ($(OS),Windows_NT)
     EXE := $(EXE).exe
     LDFLAGS += -static
+    RUN_EXE = $(EXE)
+else
+    RUN_EXE = ./$(EXE)
 endif
 
 SRC = $(filter-out bitboards/generateMagic_numbers.cpp,$(wildcard bitboards/*.cpp))
@@ -30,9 +33,10 @@ $(EXE): $(SRC) $(HDR)
 	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) $(SRC) $(LDFLAGS) -o $@
 
 pgo:
+	rm -f *.gcda bitboards/*.gcda
 	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) -fprofile-generate $(SRC) $(LDFLAGS) -o $(EXE)
-	./$(EXE) bench
-	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) -fprofile-use -fno-peel-loops -fno-tracer $(SRC) $(LDFLAGS) -o $(EXE)
+	$(RUN_EXE) bench
+	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) -fprofile-use -Wno-missing-profile -fno-peel-loops -fno-tracer $(SRC) $(LDFLAGS) -o $(EXE)
 	rm -f *.gcda bitboards/*.gcda
 
 test: $(EXE)

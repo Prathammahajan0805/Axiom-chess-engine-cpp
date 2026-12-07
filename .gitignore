@@ -1,10 +1,7 @@
-bitboards/chess-classical-final.exe
-bitboards/chess.exe
-/chess.exe
-/chess_spinlock.exe
-/new_patch.patch
+bitboards/*.exe
+/*.exe
+/*.patch
 /engines
-/chess-attacks.gcda
+/*.gcda
 /matches
 /logs
-/chess-old.exe
