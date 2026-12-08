@@ -1,4 +1,4 @@
-EXE      ?= chess
+EXE      ?= Axiom-v1.0.0
 CXX      ?= g++
 ARCH     ?= native
 CXXFLAGS ?= -O3 -std=c++17 -Wall -Wextra -DNDEBUG -flto=auto
@@ -24,8 +24,8 @@ else
     RUN_EXE = ./$(EXE)
 endif
 
-SRC = $(filter-out bitboards/generateMagic_numbers.cpp,$(wildcard bitboards/*.cpp))
-HDR = $(wildcard bitboards/*.h bitboards/*.hpp)
+SRC = $(filter-out src/generateMagic_numbers.cpp,$(wildcard src/*.cpp))
+HDR = $(wildcard src/*.h src/*.hpp)
 
 all: $(EXE)
 
@@ -33,16 +33,16 @@ $(EXE): $(SRC) $(HDR)
 	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) $(SRC) $(LDFLAGS) -o $@
 
 pgo:
-	rm -f *.gcda bitboards/*.gcda
+	rm -f *.gcda src/*.gcda
 	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) -fprofile-generate $(SRC) $(LDFLAGS) -o $(EXE)
 	$(RUN_EXE) bench
 	$(CXX) $(CXXFLAGS) $(ARCHFLAGS) -fprofile-use -Wno-missing-profile -fno-peel-loops -fno-tracer $(SRC) $(LDFLAGS) -o $(EXE)
-	rm -f *.gcda bitboards/*.gcda
+	rm -f *.gcda src/*.gcda
 
 test: $(EXE)
 	python3 tests/run_tests.py ./$(EXE)
 
 clean:
-	rm -f $(EXE) $(EXE).exe chess chess.exe *.gcda bitboards/*.gcda
+	rm -f $(EXE) $(EXE).exe chess chess.exe *.gcda src/*.gcda
 
 .PHONY: all pgo test clean

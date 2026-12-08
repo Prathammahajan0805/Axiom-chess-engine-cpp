@@ -48,7 +48,7 @@ The engine speaks the [Universal Chess Interface](https://www.shredderchess.com/
 git clone https://github.com/Prathammahajan0805/Axiom-chess-engine-cpp.git
 cd Axiom-chess-engine-cpp
 make
-./chess
+./Axiom-v1.0.0
 ```
 
 Then type:
