@@ -7,7 +7,7 @@ struct PawnEntry {
     int eg[2] = {0,0};
 };
 
-constexpr int PAWN_HASH_SIZE = 1 << 16; // 64k entries, ~1.5MB — tune
+constexpr int PAWN_HASH_SIZE = 1 << 16; // 64k entries 1.5MB -- tune
 class PawnHashTable {
     public:
     std::vector<PawnEntry> table{PAWN_HASH_SIZE};

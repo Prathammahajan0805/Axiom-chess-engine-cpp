@@ -54,9 +54,10 @@ bool isInsufficientMaterial(const Board &board) {
     return false;
 }
 
-// A position that repeats inside the search tree (at or after the root) is scored as a draw straight
-// away: the opponent could force the repetition. A position that was already in the game history
-// before the root is only a draw once it would occur for the third time, as in the real rules.
+//for checking the 3 move draw rule
+/**
+*@brief checks if the possition is repeated 3 times in the game
+ */
 bool isRepetition(const Board &board, int rootPly) {
     int seenBeforeRoot = 0;
     for (int i = board.ply - 2; i >= std::max(0, board.ply - board.halfMoveClock); i -= 2) {
@@ -66,20 +67,24 @@ bool isRepetition(const Board &board, int rootPly) {
     }
     return false;
 }
-
+/**
+*@brief converts score to tt while storing into tt
+*/
 int scoreToTT(int score, int ply) {
     if (score >= MATE_SCORE - 1000) return score + ply;
     if (score <= -MATE_SCORE + 1000) return score - ply;
     return score;
 }
-
+/**
+*@brief converts tt to score for using and comparing
+ */
 int scoreFromTT(int score, int ply) {
     if (score >= MATE_SCORE - 1000) return score - ply;
     if (score <= -MATE_SCORE + 1000) return score + ply;
     return score;
 }
 
-// Material the move can win outright: the captured piece plus the promotion bonus.
+// calculate how much we got from capture including cost/bonus we earned from promotion
 int captureValue(const Move &move) {
     int value = isCapture(move) ? SEE_VALUE[getCapturedPiece(move) % 6] : 0;
     const int promo = getPromotionPiece(move);
@@ -87,6 +92,7 @@ int captureValue(const Move &move) {
     return value;
 }
 
+//late move reduction curve how much we reduce depth needs to be tuned after nnue ofc
 void initLMR() {
     for (int d = 1; d < 64; d++)
         for (int m = 1; m < 64; m++)
@@ -100,17 +106,12 @@ void clearKillers(SearchThread &ctx) {
     ctx.killer.fill(emptyKillers);
 }
 
-// Resets everything that is only valid for a single search. The learned tables (historyHeuristic,
-// contHistory, captureHistory, pawnCorrHist, counterMove) are deliberately NOT touched here: they
-// describe the game as a whole and carry over between moves. They start zeroed when a SearchThread
-// is constructed, i.e. on ucinewgame or after a Threads change (see launchSearch in uci.cpp).
+//starts the search thread resets the exclusive data it uses had a bug of history now fixed thanks to me
 void initSearchThread(SearchThread &ctx, const Board &board) {
     ctx.board = board; //thanks to copy constructor
-    ctx.rootPly = board.ply; // history index of the root position (for repetition detection)
-    // ctx.pht is deliberately kept: its entries depend only on the pawn structure (full key is compared),
-    // so they stay valid between moves and the cache stays warm. It starts empty with the SearchThread.
+    ctx.rootPly = board.ply;
 
-    clearKillers(ctx); // killers are indexed by ply from the root, so they are stale after the root changes
+    clearKillers(ctx); // killers are useless for research since indexed by ply so we have no option but to reset it
     ctx.moveStack = {};
 
     ctx.evalHistory.fill(0);
@@ -246,8 +247,7 @@ int quiescence(SearchThread &ctx, SharedState &shared, Board &board, int alpha, 
             store(board.hash, best, 0, scoreToTT(score, ply), f);
     };
 
-    // stand pat first: most quiescence nodes end here, so generate moves only afterwards.
-    // (in check there is no stand pat, and the eval would not be used)
+    // do standpat so cutoff happens before expensive movegen
     int standPat = 0;
     if (!inCheck) {
         standPat = eval(board, ctx.pht);
@@ -313,7 +313,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
     beta = std::min(beta, MATE_SCORE - ply - 1);
     if (alpha >= beta) return alpha;
 
-    // leaf: quiescence works out check status and the static eval itself, so do not do it here as well
+    // leaf quiescence works out check status and the static eval itself so we dont need to do it here again so we scrap it
     if (depth <= 0) return quiescence(ctx, shared, board, alpha, beta, ply);
 
     bool isCheck = isInCheck((Color)board.sideToMove, board);
@@ -322,6 +322,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
     int staticEval = correctedStaticEval(ctx, board, rawEval);
 
     // probCut
+    //checks a capture move at shallow depth if shallow depth beats it the whole will definitely beat it as we exaggerate the boundary already
     if (depth >= 5 && !isPV && !isCheck && std::abs(beta) < MATE_SCORE - 1000) {
         int pcBeta = beta + 150; // tune
 
@@ -458,8 +459,8 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         int moverColor = int(pieceColor(Piece(getMovedPiece(move))));
         quietHistory += ctx.historyHeuristic[moverColor][getFrom(move)][getTo(move)];
 
-        // A checking move can be mate or lead to one, so it is never pruned by the rules below
-        // (they judge a move by static eval / SEE alone, which is blind to mate).
+        // A checking move can be mate or lead to one so it is never pruned by the rules below
+        //can now see mate in 1 and 2 which was getting pruned actually beacause of lmr pruning shallow depth searches at quiet move so we never prune checks
         const bool givesCheckMove = givesCheck(board, move);
         bool pruningExempt = isTTMove || isKillerMove || isCounterMove || quietHistory > 4000 || givesCheckMove;
 
@@ -491,7 +492,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
             score = -search(ctx, shared, board, thisNewDepth, ply + 1, -beta, -alpha, isPV);
         } else {
 
-            // late-move reduction for quiet moves (captures and promotions are never reduced)
+            // late move reduction for quiet moves
             int searchDepth = thisNewDepth;
             if (depth >= 3 && i >= 3 && isQuiet && !isCheck && !givesCheckMove) {
                 int red = reductionTable[std::min(depth, 63)][std::min(i, 63)];
@@ -503,8 +504,8 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
             const bool reduced = searchDepth < thisNewDepth;
 
             score = -search(ctx, shared, board, searchDepth, ply + 1, -alpha - 1, -alpha, false);
-            // a reduced search that beats alpha is verified at full depth (a move that was not reduced
-            // has already had its full-depth null-window search, so it is not repeated)
+            // a reduced search that beats alpha is verified at full depth a move that was not reduced
+            // has already had its fully fledged search so it is not repeated
             if (reduced && score > alpha)
                 score = -search(ctx, shared, board, thisNewDepth, ply + 1, -alpha - 1, -alpha, false);
             if (score > alpha && score < beta)
@@ -594,11 +595,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
     else if (bestScore >= beta) flag = LOWERBOUND;
     else flag = EXACT;
 
-    // Only learn from results that say something about the static eval of this pawn structure:
-    // a score that is not a mate, not a partial singular-verification search, a quiet best move, and a
-    // bound that points the right way (a fail-high only proves score >= bestScore, so it cannot show
-    // the eval was too high; a fail-low only proves score <= bestScore).
-    // At a fail-low node no move beat alpha, so there is no real best move to be a capture or promotion.
+    // only correct history from the ones that matter
     const bool hasRealBestMove = flag != UPPERBOUND;
     if (!isCheck && !excludedMove.moveInfo && bestMove.moveInfo != 0 &&
         (!hasRealBestMove || (!isCapture(bestMove) && getPromotionPiece(bestMove) == NO_PIECE)) &&

@@ -5,3 +5,4 @@ bitboards/*.exe
 /*.gcda
 /matches
 /logs
+/*.pgn

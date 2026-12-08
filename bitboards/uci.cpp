@@ -166,16 +166,6 @@ static constexpr int64_t MAX_MOVE_OVERHEAD_MS = 5000;
 // Time the GUI / OS / pipe needs per move on top of the search itself (UCI option "Move Overhead").
 static int64_t moveOverheadMs = DEFAULT_MOVE_OVERHEAD_MS;
 
-// Per-move limits for a clock-based `go`.
-//
-// The overhead is charged for every move still to be played, not once. The pool is what the clock can
-// really pay for: remaining time + the increments still to come - the overhead of all remaining moves.
-// When the increment cannot cover the overhead the pool collapses and the engine plays fast instead of
-// draining the clock towards zero. The old formula spent about 1.6x the increment per move even on a
-// nearly empty clock, so the clock sank until one slow move (> the 30 ms reserve) lost on time.
-//
-//   optimal = pool / movesToGo                      base for the soft limit
-//   hard    = min(3 x optimal, (remaining - overhead) / 2)    the search is aborted here
 static void clockBudget(int64_t remaining, int64_t inc, int movestogo, int64_t overhead,
                         int64_t& optimalOut, int64_t& hardOut) {
     constexpr int64_t CLAMP = 1LL << 33; // keeps the products below far away from int64 overflow
@@ -294,8 +284,6 @@ void applyPositionCommand(const vector<string>& tokens, Board& board){
 void applySetOption(const vector<string>& tokens){
     if (tokens.size() < 5) return;
     if (tokens[1] != "name") return;
-
-    // the name may contain spaces ("Move Overhead"): everything between "name" and "value"
     string name;
     size_t valueIdx = 0;
     for (size_t i = 2; i < tokens.size(); i++){
@@ -306,7 +294,7 @@ void applySetOption(const vector<string>& tokens){
         name += (name.empty() ? "" : " ") + tokens[i];
     }
     if (valueIdx == 0 || name.empty()) return;
-    // the UCI spec says option names are case-insensitive
+    // the UCI spec says option names are case insensitive
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c){ return (char)std::tolower(c); });
 
     if (name == "threads"){
