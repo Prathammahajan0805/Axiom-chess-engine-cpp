@@ -231,6 +231,8 @@ GoParams parseGo(const std::vector<std::string>& tokens) {
         else if (tokens[i] == "winc" && i + 1 < tokens.size())p.winc = stoll(tokens[++i]);
         else if (tokens[i] == "binc" && i + 1 < tokens.size())p.binc = stoll(tokens[++i]);
         else if (tokens[i] == "movestogo" && i + 1 < tokens.size())p.movestogo= stoi(tokens[++i]);
+        else if (tokens[i] == "nodes" && i + 1 < tokens.size()) p.nodes = std::max<int64_t>(stoll(tokens[++i]), 0);
+        else if (tokens[i] == "softnodes" && i + 1 < tokens.size()) p.softNodes = std::max<int64_t>(stoll(tokens[++i]), 0);
         else if (tokens[i] == "infinite") p.infinite = true;
         else if (tokens[i] == "ponder") ponder=true;
         else if( tokens[i] == "perft" && i+1<tokens.size()) {p.depth=stoi(tokens[i+1]); p.perft=true; i++;}
@@ -350,6 +352,8 @@ void initUCI(){
             int depth;
             int64_t hardMs, optimalMs;
             computeSearchBudget(p,Color(board.sideToMove), depth, hardMs, optimalMs, board);
+            shared.nodeLimit.store((uint64_t)p.nodes, std::memory_order_relaxed);
+            shared.softNodeLimit.store((uint64_t)p.softNodes, std::memory_order_relaxed);
             shared.isPondering.store(ponder);
             launchSearch(depth, hardMs, optimalMs, board);
         }

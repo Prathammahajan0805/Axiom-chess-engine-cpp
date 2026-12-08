@@ -211,8 +211,22 @@ int scoreMove(SearchThread &ctx, const Move &move, int ply, const Board &board) 
 }
 
 bool checkTime(SearchThread &ctx, SharedState &shared) {
+    // node limit needed for depth node
+    const uint64_t nodeLimit = shared.nodeLimit.load(std::memory_order_relaxed);
+    if (nodeLimit != 0 && ctx.id == 0 && shared.activeThreads.load(std::memory_order_relaxed) == 1 &&
+        ctx.nodes >= nodeLimit) {
+        shared.stopSearch.store(true, std::memory_order_relaxed);
+        return true;
+    }
     if ((ctx.nodes & 2047) != 0) return shared.stopSearch.load(std::memory_order_relaxed);
     shared.nodeCounts[ctx.id].store(ctx.nodes, std::memory_order_relaxed);
+
+    if (nodeLimit != 0 && ctx.id == 0) {
+        uint64_t total = ctx.nodes;
+        for (int t = 1; t < shared.activeThreads.load(std::memory_order_relaxed); t++)
+            total += shared.nodeCounts[t].load(std::memory_order_relaxed);
+        if (total >= nodeLimit) shared.stopSearch.store(true, std::memory_order_relaxed);
+    }
 
     if (ctx.id == 0 && !shared.isPondering.load(std::memory_order_relaxed)) {
         if (searchElapsedMs(shared) >= shared.timeLimitMs) {
@@ -229,8 +243,7 @@ int quiescence(SearchThread &ctx, SharedState &shared, Board &board, int alpha, 
 
     bool inCheck = isInCheck((Color)board.sideToMove, board);
 
-    // Transposition table: any entry (even from a deeper main search) is at least as good as a
-    // quiescence result. Cut off only in null-window nodes so the PV is never taken from the table.
+    // tt for quiescence
     const int origAlpha = alpha;
     TTData tt = {};
     const bool ttHit = probe(board.hash, tt);
@@ -704,6 +717,11 @@ void threadLoop(SearchThread &ctx, SharedState &shared, int maxDepth){
                 shared.stopSearch.store(true, std::memory_order_relaxed);
             }
             if (useSoft && easyMove && elapsedMs >= shared.optimalTimeMs * 0.5) {
+                shared.stopSearch.store(true, std::memory_order_relaxed);
+            }
+            // for go softnodes n
+            const uint64_t softNodes = shared.softNodeLimit.load(std::memory_order_relaxed);
+            if (softNodes != 0 && totalNodes >= softNodes) {
                 shared.stopSearch.store(true, std::memory_order_relaxed);
             }
         }

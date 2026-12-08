@@ -2,6 +2,11 @@
 
 All notable changes to Axiom are documented here.
 
+## [Unreleased]
+
+### Added
+- `go nodes N` (hard node limit, exact and reproducible with one thread) and `go softnodes N` (stop after the depth that reaches N nodes).
+
 ## [1.0.0] - 2026-12-08
 
 ### Added

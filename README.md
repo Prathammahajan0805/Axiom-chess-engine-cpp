@@ -161,10 +161,12 @@ Option names may contain spaces (`Move Overhead`) and are matched case-insensiti
 | `winc` / `binc` | Increment per move (ms) |
 | `movestogo N` | Moves until the next time control (default assumption: 30) |
 | `infinite` | Search until `stop`. Depth is capped at 64, and `bestmove` is held back until `stop` |
+| `nodes N` | Stop after N nodes. With `Threads 1` the limit is exact and the search is fully reproducible (same position, same result); with more threads the total is checked every 2048 nodes. The best move of the last completed depth is played; if not even depth 1 finished, a legal move is still returned |
+| `softnodes N` | Extension: finish the depth in progress once N nodes have been reached, then stop. Used for self-play data generation |
 | `ponder` | Start a pondering search (see [Pondering](#pondering)) |
 | `perft N` | Print the perft divide for depth N (1 or more). No search is started and no `bestmove` is sent |
 
-`go nodes`, `go mate`, and `searchmoves` are **not** implemented; unknown tokens are ignored.
+`go mate` and `searchmoves` are **not** implemented; unknown tokens are ignored.
 
 Priority order when several are given: `perft` > `infinite` > `movetime` > `depth` (without clocks) > clocks (a `depth` given alongside clocks acts as an extra depth cap).
 

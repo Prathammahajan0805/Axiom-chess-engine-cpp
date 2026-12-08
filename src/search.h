@@ -28,6 +28,9 @@ struct SharedState {
     // nodes searched so far by every thread, published every 2048 nodes, so thread 0 can report the total
     std::array<std::atomic<uint64_t>, 256> nodeCounts{};
     std::atomic<int> activeThreads{1};
+    // node limits of the current search (0 = none) for go nodes and go softnodes
+    std::atomic<uint64_t> nodeLimit{0};
+    std::atomic<uint64_t> softNodeLimit{0};
     std::mutex outputMutex;
     bool useSoftLimit = true; // false for movetime
     bool infinite = false;
