@@ -1,4 +1,4 @@
-EXE      ?= Axiom-v1.0.0
+EXE      ?= Axiom-nnue-1-v2.0.0
 CXX      ?= g++
 ARCH     ?= native
 CXXFLAGS ?= -O3 -std=c++17 -Wall -Wextra -DNDEBUG -flto=auto

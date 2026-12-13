@@ -58,6 +58,22 @@ bool isInsufficientMaterial(const Board &board) {
 /**
 *@brief checks if the possition is repeated 3 times in the game
  */
+// ---- evaluation / move making: the only places that know about NNUE --------------------------------------
+// NNUE accumulators are indexed by (board.ply - ctx.rootPly): doMove/doNullMove fill the entry of the new ply,
+// unMakeMove/unmakeNullMove need no counterpart because board.ply simply goes back.
+static inline int evaluatePosition(SearchThread &ctx, const Board &board) {
+    if (nnue_rt::active()) return nnue_rt::evaluate(ctx.nnueStack, board, ctx.rootPly);
+    return eval(board, ctx.pht);
+}
+static inline void doMove(SearchThread &ctx, Board &board, Move &move) {
+    makeMove(board, move);
+    if (nnue_rt::active()) nnue_rt::push(ctx.nnueStack, board, move, ctx.rootPly);
+}
+static inline void doNullMove(SearchThread &ctx, Board &board) {
+    makeNullMove(board);
+    if (nnue_rt::active()) nnue_rt::pushNull(ctx.nnueStack, board, ctx.rootPly);
+}
+
 bool isRepetition(const Board &board, int rootPly) {
     int seenBeforeRoot = 0;
     for (int i = board.ply - 2; i >= std::max(0, board.ply - board.halfMoveClock); i -= 2) {
@@ -110,6 +126,7 @@ void clearKillers(SearchThread &ctx) {
 void initSearchThread(SearchThread &ctx, const Board &board) {
     ctx.board = board; //thanks to copy constructor
     ctx.rootPly = board.ply;
+    if (nnue_rt::active()) nnue_rt::refreshRoot(ctx.nnueStack, board); // accumulators of the root position
 
     clearKillers(ctx); // killers are useless for research since indexed by ply so we have no option but to reset it
     ctx.moveStack = {};
@@ -238,7 +255,7 @@ bool checkTime(SearchThread &ctx, SharedState &shared) {
 
 int quiescence(SearchThread &ctx, SharedState &shared, Board &board, int alpha, int beta, int ply) {
     ctx.nodes++;
-    if (ply >= MAX_PLY - 1) return eval(board, ctx.pht);
+    if (ply >= MAX_PLY - 1) return evaluatePosition(ctx, board);
     if (checkTime(ctx, shared)) return 0;
 
     bool inCheck = isInCheck((Color)board.sideToMove, board);
@@ -263,7 +280,7 @@ int quiescence(SearchThread &ctx, SharedState &shared, Board &board, int alpha, 
     // do standpat so cutoff happens before expensive movegen
     int standPat = 0;
     if (!inCheck) {
-        standPat = eval(board, ctx.pht);
+        standPat = evaluatePosition(ctx, board);
         if (standPat >= beta) { saveQ(Move{0}, beta, LOWERBOUND); return beta; }
         if (standPat > alpha) alpha = standPat;
     }
@@ -301,7 +318,7 @@ int quiescence(SearchThread &ctx, SharedState &shared, Board &board, int alpha, 
         if (!inCheck && standPat + captureValue(moveList.moves[i]) + 200 < alpha) continue;
         if (!inCheck && isCapture(moveList.moves[i]) && !seeGE(board, moveList.moves[i], 0)) continue;
 
-        makeMove(board, moveList.moves[i]);
+        doMove(ctx, board, moveList.moves[i]);
         int score = -quiescence(ctx, shared, board, -beta, -alpha, ply + 1);
         unMakeMove(board);
 
@@ -316,7 +333,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
            int alpha, int beta, bool isPV, Move excludedMove = Move{0}) {
     if (depth > 0) ctx.nodes++; // a leaf is counted by quiescence(), not twice
     if (ply < MAX_PLY) ctx.pvLength[ply] = ply;
-    if (ply >= MAX_PLY - 1) return eval(board, ctx.pht);
+    if (ply >= MAX_PLY - 1) return evaluatePosition(ctx, board);
     if (checkTime(ctx, shared) ||
         (ply > 0 && (isRepetition(board, ctx.rootPly) || board.halfMoveClock >= 100)) ||
         (ply > 0 && isInsufficientMaterial(board)))
@@ -331,7 +348,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
 
     bool isCheck = isInCheck((Color)board.sideToMove, board);
 
-    int rawEval = eval(board, ctx.pht);
+    int rawEval = evaluatePosition(ctx, board);
     int staticEval = correctedStaticEval(ctx, board, rawEval);
 
     // probCut
@@ -355,7 +372,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
                 Move &m = pcMoves.moves[i];
                 if (!seeGE(board, m, pcBeta - staticEval)) continue;
 
-                makeMove(board, m);
+                doMove(ctx, board, m);
                 int score = -search(ctx, shared, board, depth - 4, ply + 1, -pcBeta, -pcBeta + 1, false);
                 unMakeMove(board);
                 if (shared.stopSearch.load(std::memory_order_relaxed)) return 0;
@@ -427,7 +444,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
     // null move pruning (before scoring the moves: scoring runs SEE on every capture, wasted on a cutoff;
     // the moves are already generated so a stalemate is still caught above)
     if (depth >= 3 && ply != 0 && !isCheck && hasNonePawnPieces(board) && beta < MATE_SCORE - 1000) {
-        makeNullMove(board);
+        doNullMove(ctx, board);
         int R = 2 + depth / 6;
         int score = -search(ctx, shared, board, depth - 1 - R, ply + 1, -beta, -beta + 1, false);
         unmakeNullMove(board);
@@ -499,7 +516,7 @@ int search(SearchThread &ctx, SharedState &shared, Board &board, int depth, int 
         ctx.moveStack[ply] = {getMovedPiece(move) % 6, getTo(move)};
         uint64_t nodesBeforeThisMove = ctx.nodes;
 
-        makeMove(board, move);
+        doMove(ctx, board, move);
         int score;
         if (i == 0) {
             score = -search(ctx, shared, board, thisNewDepth, ply + 1, -beta, -alpha, isPV);

@@ -1,5 +1,6 @@
 #include "uci.h"
 #include"benchmark.h"
+#include "evaluation_nnue.hpp"
 #include<cstdio>
 using namespace std;
 int main(int argc, char* argv[]) {
@@ -10,6 +11,7 @@ int main(int argc, char* argv[]) {
         runSearchBench(depth);
         return 0;
     }
+    nnue_rt::autoLoad(argv[0]);
     initUCI();
     return 0;
 }

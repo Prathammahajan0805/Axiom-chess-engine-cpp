@@ -4,6 +4,7 @@
 #include "movegen.h"
 #include "perft.h"
 #include "search.h"
+#include "evaluation_nnue.hpp"
 #include"moves.h"
 #include"makeMove.h"
 #include"benchmark.h"
@@ -310,6 +311,21 @@ void applySetOption(const vector<string>& tokens){
         resizeTT(mb);
     } else if (name == "move overhead" || name == "moveoverhead"){ // alias: no space to quote on a command line
         moveOverheadMs = std::clamp<int64_t>(stoll(tokens[valueIdx]), 0, MAX_MOVE_OVERHEAD_MS);
+    } else if (name == "usennue"){
+        stopSearchAndJoin(); // the evaluation must not change under a running search
+        string v = tokens[valueIdx];
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c){ return (char)std::tolower(c); });
+        nnue_rt::setEnabled(v == "true");
+        if (nnue_rt::active()) say("info string NNUE evaluation enabled");
+        else if (nnue_rt::isEnabled()) say("info string UseNNUE is on but no network is loaded: set EvalFile first, hand-written eval stays in use");
+        else say("info string NNUE evaluation disabled, hand-written eval in use");
+    } else if (name == "evalfile"){
+        stopSearchAndJoin();
+        string path;
+        for (size_t i = valueIdx; i < tokens.size(); i++) path += (path.empty() ? "" : " ") + tokens[i];
+        string msg;
+        const bool ok = nnue_rt::loadFile(path, msg);
+        say("info string " + msg + (ok ? "" : " (previous network, if any, kept)"));
     }
 }
 
@@ -330,6 +346,10 @@ void initUCI(){
                 "option name Move Overhead type spin default " + std::to_string(DEFAULT_MOVE_OVERHEAD_MS) +
                 " min 0 max " + std::to_string(MAX_MOVE_OVERHEAD_MS) + "\n"
                 "option name Ponder type check default false\n"
+                "option name UseNNUE type check default true\n"
+                "option name EvalFile type string default <empty>\n"
+                "info string " + nnue_rt::startupMessage() + "\n"
+                "info string evaluation: " + string(nnue_rt::active() ? "NNUE" : "hand-written") + "\n"
                 "uciok");
         }
         else if(cmd=="isready"){

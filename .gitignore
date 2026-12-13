@@ -6,3 +6,7 @@ bitboards/*.exe
 /matches
 /logs
 /*.pgn
+/*.ps1
+/data
+/*.bin
+/*.py

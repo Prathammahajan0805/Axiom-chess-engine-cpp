@@ -2,6 +2,7 @@
 
 #include "board.hpp"
 #include "evaluation.h"
+#include "evaluation_nnue.hpp"
 #include "types.h"
 #include <array>
 #include <atomic>
@@ -42,6 +43,7 @@ struct SearchThread {
     int rootPly = 0; // board.ply at the root of the current search
     Board board;
     PawnHashTable pht; // own instance per thread - eval() takes this by reference, never shared
+    nnue_rt::Stack nnueStack; // incrementally updated NNUE accumulators, indexed by board.ply - rootPly
 
     // killer moves
     std::array<std::array<Move, 2>, 200> killer{};
