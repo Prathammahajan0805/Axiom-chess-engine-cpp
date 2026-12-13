@@ -98,7 +98,7 @@ See [`nnue.md`](nnue.md) for:
 - Calibration and quantization work
 - Runtime inference and performance considerations
 
-```
+
 
 ### Board representation
 
