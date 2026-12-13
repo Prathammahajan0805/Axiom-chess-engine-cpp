@@ -15,6 +15,8 @@
 - [Evaluation](#evaluation)
 ## Architecture and internals
 
+Axiom uses a modular UCI architecture. The search operates independently of the evaluation implementation, allowing the engine to use either its classical handcrafted evaluation (HCE) or its neural network evaluation (NNUE).
+
 ```mermaid
 flowchart LR
     GUI[Chess GUI / UCI client] -->|stdin| UCI[uci.cpp<br/>command loop]
@@ -23,11 +25,79 @@ flowchart LR
     BUDGET --> THREADS[search threads<br/>threadLoop]
     THREADS --> SEARCH[search / quiescence]
     SEARCH --> MOVEGEN[movegen<br/>legal moves]
-    SEARCH --> EVAL[evaluation<br/>+ pawn hash]
+    SEARCH --> EVAL[Evaluation interface]
+    EVAL --> HCE[Classical evaluation<br/>HCE + pawn hash]
+    EVAL --> NNUE[Neural evaluation<br/>HalfKP NNUE]
     SEARCH --> TT[(transposition<br/>table)]
     SEARCH --> SEE[SEE]
     MOVEGEN --> ATTACKS[attacks<br/>magic bitboards]
     THREADS -->|info / bestmove| GUI
+```
+
+The NNUE network uses a HalfKP feature representation and a neural architecture consisting of a feature transformer followed by fully connected layers. Its architecture, training process and inference implementation are documented separately in [`nnue.md`](nnue.md).
+
+### Evaluation
+
+Axiom supports two evaluation implementations:
+
+- **Classical evaluation (HCE):** A tapered handcrafted evaluation using PeSTO-style piece-square tables, material, mobility, pawn structure, king safety, threats and other positional terms.
+- **Neural evaluation (NNUE):** A trained neural network using HalfKP features, a 256-neuron feature transformer for each perspective, and fully connected layers.
+
+The active evaluator is selected through the engine's NNUE configuration. The classical evaluator remains available as an alternative.
+
+The search receives scores in centipawns from the side-to-move's perspective, regardless of which evaluator is active. This keeps the search implementation independent of the evaluation method.
+
+For the complete NNUE architecture, network format, training pipeline and inference details, see [`nnue.md`](nnue.md).
+
+#### Classical evaluation
+
+The classical evaluator is implemented in `evaluation.cpp`. Each term accumulates a middle-game and an end-game value per color; the two are blended by game phase:
+
+```cpp
+phase = min(24, sum(pieceWeight));
+score = (phase * mg + (24 - phase) * eg) / 24;
+```
+
+**Material and piece-square tables.** PeSTO-style tables with separate mid/end-game values. Material (mg/eg): pawn 82/94, knight 337/281, bishop 365/297, rook 477/512, queen 1025/936.
+
+| Term | Details |
+|---|---|
+| **Tempo** | +15 mg / +5 eg for the side to move |
+| **Bishop pair** | +20 mg / +40 eg |
+| **Mobility** | Per-piece lookup tables for knights, bishops, rooks and queens |
+| **Passed pawns** | Rank-dependent middle-game and end-game bonuses |
+| **Pawn structure** | Isolated, doubled, backward, connected and protected pawn terms |
+| **King safety** | King shield, king danger, file safety, pawn storms and virtual mobility |
+| **Rooks** | Open and semi-open file bonuses, seventh-rank bonuses |
+| **Threats** | Bonuses for attacks on enemy pieces |
+| **Outposts** | Bonuses for supported minor-piece outposts |
+| **Bad bishops** | Penalty based on friendly pawns on the bishop's color |
+| **Space** | Bonus for safe, controlled squares in the enemy half |
+| **Material imbalance** | Position-dependent knight and bishop adjustments |
+| **Opposite-colored bishops** | Endgame score scaling to reflect drawish tendencies |
+
+The classical evaluator's constants live in `evaluation.h` and `evaluation.cpp`.
+
+#### NNUE evaluation
+
+The NNUE evaluator is implemented separately from the classical evaluator. It uses a HalfKP feature transformer to encode the position into two perspective-dependent accumulator vectors. These are concatenated and passed through the dense network to produce a scalar evaluation.
+
+The network architecture and training details are maintained in [`nnue.md`](nnue.md).
+
+---
+
+### NNUE documentation
+
+See [`nnue.md`](nnue.md) for:
+
+- HalfKP feature encoding and perspective handling
+- Feature transformer architecture
+- Dense network architecture
+- Network file format
+- Training data preparation and training pipeline
+- Calibration and quantization work
+- Runtime inference and performance considerations
+
 ```
 
 ### Board representation
@@ -246,7 +316,7 @@ Thread 0 owns time management and prints `info` lines. When all threads finish, 
 
 `go ponder` starts a search that ignores the time limits and does not send `bestmove` until `ponderhit` or `stop`. `ponderhit` turns it into a normal timed search, with the clock **restarted at the moment of `ponderhit`** (the time spent pondering was free, so the full budget is available). `bestmove` carries a `ponder` move taken from the principal variation when a legal one is available.
 
-### Evaluation
+### Evaluation (hand crafted version)
 
 `evaluation.cpp` returns a score in centipawns from the **side to move's** point of view. Each term accumulates a middle-game and an end-game value per color; the two are blended by game phase:
 
