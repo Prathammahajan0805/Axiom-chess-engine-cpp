@@ -101,11 +101,18 @@ int main(int argc, char** argv) {
         std::printf("RMSE: %.8f\n", std::sqrt(mse));
         std::printf("Max absolute error: %.6f\n", maxError);
     }
-
     std::printf("P50:    %.6f\n", percentile(0.50));
     std::printf("P90:    %.6f\n", percentile(0.90));
     std::printf("P99:    %.6f\n", percentile(0.99));
     std::printf("P99.9:  %.6f\n", percentile(0.999));
     std::printf("P99.99: %.6f\n", percentile(0.9999));
+    dense.quantizeHidden = false;
+    float fp32Loss = trainer.evaluateMSE(data, nTrain, data.size());
+
+    dense.quantizeHidden = true;
+    float quantLoss = trainer.evaluateMSE(data, nTrain, data.size());
+
+    std::cout<<"fp32Loss: "<<fp32Loss;
+    std::cout<<"quantloss: "<<quantLoss;
     return 0;
 }

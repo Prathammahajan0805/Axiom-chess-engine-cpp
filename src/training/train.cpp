@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
     const size_t batch = argc > 4 ? static_cast<size_t>(std::atoi(argv[4])) : 256;
     sched.gamma      = argc > 5 ? static_cast<float>(std::atof(argv[5])) : 0.3f;
     sched.stepEpochs = argc > 6 ? std::atoi(argv[6]) : 5;
-    const std::string outPath = argc > 7 ? argv[7] : "net.bin";
+    const std::string outPath = argc > 7 ? argv[7] : "net_qat.bin";
 
     auto tLoad = std::chrono::steady_clock::now();
     std::vector<TrainingSample> data = loadTrainingFile(argv[1]);
@@ -62,35 +62,8 @@ int main(int argc, char** argv) {
     FeatureTransformer ft;
     DenseNetwork dense;
     Trainer trainer(ft, dense);
-    ActivationStats stats;
-    if (!loadNet("net_fp32.bin", ft, dense)) {
-        std::fprintf(stderr, "Failed to load calibration network\n");
-        return 1;
-    }
-    trainer.calibrate(data,nTrain,data.size(),stats);
-    std::printf("\n=== Hidden Activation Calibration ===\n");
-    std::printf("Count: %llu\n",
-        static_cast<unsigned long long>(stats.count));
+    dense.quantizeHidden = true;//enable fake quantization
 
-    std::printf("Min: %.6f\n", stats.minimum);
-    std::printf("Max: %.6f\n", stats.maximum);
-    std::printf("Mean: %.6f\n", stats.mean());
-    std::printf("Stddev: %.6f\n", stats.stddev());
-
-    std::sort(stats.values.begin(), stats.values.end());
-
-    auto percentile = [&](double p) {
-        size_t index = static_cast<size_t>(
-            p * (stats.values.size() - 1)
-        );
-        return stats.values[index];
-    };
-
-    std::printf("P50:    %.6f\n", percentile(0.50));
-    std::printf("P90:    %.6f\n", percentile(0.90));
-    std::printf("P99:    %.6f\n", percentile(0.99));
-    std::printf("P99.9:  %.6f\n", percentile(0.999));
-    std::printf("P99.99: %.6f\n", percentile(0.9999));
 
     std::vector<size_t> order(nTrain);
     for (size_t i=0;i<nTrain;i++)
@@ -98,6 +71,12 @@ int main(int argc, char** argv) {
     std::vector<TrainingSample> shuffled(nTrain);   // reshuffled copy each epoch
 
     float best=1e9f;
+    const float initialVal =trainer.evaluateMSE(data, nTrain, data.size());
+
+    std::printf(
+        "Initial quantized validation: %.6f (RMSE %.2f cp)\n",
+        initialVal, rmseCp(initialVal)
+    );
     for (int e=0;e<epochs;e++) {
         const float lr=sched.at(e);
         const auto t0=std::chrono::steady_clock::now();

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <random>
 #include <cassert>
+#include<algorithm>
 #include <istream>
 #include <ostream>
 #include "adam.hpp"
@@ -72,33 +73,37 @@ private:
     // layer 1 the input layer 128 x 512
     std::vector<float> W1;
     std::array<float, HIDDEN_SIZE> b1{};
-
+    
     // hidden layer 1 x 128
     std::array<float, HIDDEN_SIZE> W2{};
     float b2 = 0.0f;
-
+    
     // gradient storage
     std::vector<float> gradW1;
     std::array<float, HIDDEN_SIZE> gradB1{};
-
+    
     std::array<float, HIDDEN_SIZE> gradW2{};
     float gradB2 = 0.0f;
-
+    
     // adam state m = running average of gradient v = running average of gradient^2
     std::vector<float> mW1, vW1;
     std::array<float, HIDDEN_SIZE> mB1{}, vB1{}, mW2{}, vW2{};
     float mB2 = 0.0f, vB2 = 0.0f;
     int64_t adamStep = 0;
-
+    
     static float relu(float x) {
         return x > 0.0f ? x : 0.0f;
     }
-
+    
     static float reluDerivative(float x) {
         return x > 0.0f ? 1.0f : 0.0f;
     }
-
-public:
+    static float hiddenDerivative(float x) {
+        return (x > 0.0f && x < HIDDEN_CLIP) ? 1.0f : 0.0f;
+    }
+    
+    public:
+    bool quantizeHidden = true;
     DenseNetwork()
         : W1(DENSE_INPUT * HIDDEN_SIZE),
           gradW1(DENSE_INPUT * HIDDEN_SIZE, 0.0f),
@@ -152,9 +157,19 @@ float forward(const DenseInput& input,DenseCache& cache,ActivationStats* stats =
             }
 
             cache.hiddenZ[i] = z;
-            cache.hiddenA[i] = relu(z);
+            // UINT8 fake quantization (quantize -> dequantize)
+            float h = std::max(0.0f, z);
+            if (stats) stats->add(h);
 
-            if (stats) stats->add(cache.hiddenA[i]);
+            if (quantizeHidden) {
+                h = std::min(h, HIDDEN_CLIP);
+                int q = static_cast<int>(std::round(h * HIDDEN_SCALE));
+                q = std::clamp(q, 0, 255);
+                h = q / HIDDEN_SCALE;
+            }
+
+            cache.hiddenA[i] = h;
+
         }
 
         // hidden -> output
@@ -182,8 +197,9 @@ float forward(const DenseInput& input,DenseCache& cache,ActivationStats* stats =
         for (int i = 0; i < HIDDEN_SIZE; i++) {
             gradW2[i] += dLoss * cache.hiddenA[i];
 
-            hiddenDelta[i] =
-                dLoss * W2[i] * reluDerivative(cache.hiddenZ[i]);
+            float derivative = quantizeHidden? hiddenDerivative(cache.hiddenZ[i]): reluDerivative(cache.hiddenZ[i]);
+
+            hiddenDelta[i] = dLoss * W2[i] * derivative;
         }
 
         // Hidden -> Input

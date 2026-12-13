@@ -4,6 +4,7 @@
 #include "moves.h"
 
 #include <array>
+#include <cstdint>
 #include <string>
 
 namespace nnue_rt {
@@ -16,8 +17,10 @@ constexpr int STACK_SIZE = 136;
 constexpr float CP_SCALE = 400.0f; // network output * CP_SCALE = centipawns
 constexpr int MAX_EVAL_CP = 3000;  // safety clamp stays far away from mate scores
 
-struct Accumulator {
-    float v[2][L1];                // color and it accm
+// Quantized (integer) inference, see evaluation_nnue.cpp:
+//   accumulator: int16, scale 127 (float 1.0 == 127). The net.bin file stays float; it is quantized when it is loaded.
+struct alignas(32) Accumulator {
+    int16_t v[2][L1];              // color and it accm
 };
 
 struct Stack {
@@ -43,6 +46,7 @@ int evaluate(const Stack& s, const Board& board, int rootPly);            // mai
 
 // helpers
 void refreshAccumulator(Accumulator& a, const Board& board);              // both perspectives from scratch
-float forwardCp(const Accumulator& a, int sideToMove);                    // unclamped unrounded in cp
+float forwardCp(const Accumulator& a, int sideToMove);                    // unclamped unrounded in cp (from the quantized net)
+const char* kernelName();                                                 // "avx2" or "scalar": which code path was compiled in
 
 }  // namespace nnue_rt

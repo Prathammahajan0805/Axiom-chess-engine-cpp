@@ -16,7 +16,7 @@ private:
 
     static float crelu(float x)  { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
     static float creluD(float x) { return (x > 0.0f && x < 1.0f) ? 1.0f : 0.0f; }
-
+    
     // forward pass raw accumulators are returned for the backward mask
     float forward(const TrainingSample& s,DenseCache& cache,Accumulator& stmRaw,Accumulator& nstmRaw,ActivationStats* stats = nullptr) const{
         stmRaw = transformer.transform(s.stmFeatures);
