@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
     const size_t batch = argc > 4 ? static_cast<size_t>(std::atoi(argv[4])) : 256;
     sched.gamma      = argc > 5 ? static_cast<float>(std::atof(argv[5])) : 0.3f;
     sched.stepEpochs = argc > 6 ? std::atoi(argv[6]) : 5;
-    const std::string outPath = argc > 7 ? argv[7] : "net_qat.bin";
+    const std::string outPath = argc > 7 ? argv[7] : "net.bin";
 
     auto tLoad = std::chrono::steady_clock::now();
     std::vector<TrainingSample> data = loadTrainingFile(argv[1]);
@@ -62,8 +62,6 @@ int main(int argc, char** argv) {
     FeatureTransformer ft;
     DenseNetwork dense;
     Trainer trainer(ft, dense);
-    dense.quantizeHidden = true;//enable fake quantization
-
 
     std::vector<size_t> order(nTrain);
     for (size_t i=0;i<nTrain;i++)
@@ -71,12 +69,6 @@ int main(int argc, char** argv) {
     std::vector<TrainingSample> shuffled(nTrain);   // reshuffled copy each epoch
 
     float best=1e9f;
-    const float initialVal =trainer.evaluateMSE(data, nTrain, data.size());
-
-    std::printf(
-        "Initial quantized validation: %.6f (RMSE %.2f cp)\n",
-        initialVal, rmseCp(initialVal)
-    );
     for (int e=0;e<epochs;e++) {
         const float lr=sched.at(e);
         const auto t0=std::chrono::steady_clock::now();

@@ -1,7 +1,8 @@
-
+// Self-play data generator. Writes "FEN;result" lines (1.0, 0.5 or 0.0 from White's point of view).
+// Build from the repository root (all engine sources except main.cpp and the magic generator):
 //   g++ -O3 -std=c++17 -march=native -DNDEBUG -pthread -Isrc \
 //       $(ls src/*.cpp | grep -v -e '/main.cpp' -e generateMagic_numbers.cpp) \
-//       src/nnue/datagen.cpp -o datagen
+//       src/training/datagen.cpp -o datagen
 
 #include "../TT.h"
 #include "../board.hpp"
@@ -36,13 +37,13 @@ struct Options {
     uint64_t softNodes = 2000;      // finish the depth that reaches this many nodes
     uint64_t hardNodes = 0;         // hard cap per search (0 = 8 x softNodes)
     int hashMB = 16;
-    int randomPlies = 8;            // random legal moves at the start (+0 or +1, so both colours get to move first)
+    int randomPlies = 8;            // random legal moves at the start (+0 or +1, so both colors get to move first)
     int openingMaxScore = 300;      // reject openings whose first search is outside +-this (cp)
     int maxScore = 2500;            // do not record positions outside +-this (cp, own search)
     double keep = 0.5;              // probability to keep an eligible position
     double randMoveProb = 0.01;     // chance of a random move instead of the search move ...
     int randMoveMaxPly = 40;        // while gamePly is below this
-    int adjScore = 1200;            // win adjudication: |score| >= this for adjPlies plies in a row
+    int adjScore = 1200;            // win adjudication score >= this for adjPlies plies in a row
     int adjPlies = 6;
     int maxGamePly = 400;           // longer games are scored as draws
     bool verify = false;            // re-parse every written FEN and compare hashes (debug)
@@ -98,7 +99,10 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--adj-plies") o.adjPlies = std::atoi(next());
         else if (a == "--max-ply") o.maxGamePly = std::atoi(next());
         else if (a == "--verify") o.verify = true;
-        else { usage(); std::exit(1); }
+        else { 
+            usage(); 
+            std::exit(1); 
+        }
     }
     if (o.hardNodes == 0) o.hardNodes = o.softNodes * 8;
     if (o.maxGamePly > 480) o.maxGamePly = 480;  // board history arrays hold 512 plies
@@ -189,9 +193,9 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, onSigInt);
     std::signal(SIGTERM, onSigInt);
 
-    std::cout.rdbuf(nullptr);  // silence the engine's `info depth ...` lines; our logs go to stderr
+    std::cout.rdbuf(nullptr);  // silence the engines info depth ... lines our logs go to stderr
 
-    Board board;  // builds attack tables, zobrist keys, eval tables (once)
+    Board board;  // builds attack tables zobrist keys eval tables once
     resizeTT(o.hashMB);
 
     static const char* START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -264,7 +268,7 @@ int main(int argc, char** argv) {
 
             Searcher::Result r = searcher.go(board);
             Move mv = r.best;
-            if (r.depth == 0) mv = ml.moves[rng() % ml.count];  // nothing completed (should not happen)
+            if (r.depth == 0) mv = ml.moves[rng() % ml.count];  // nothing completed should not happen
             else { st.searches++; st.depthSum += r.depth; st.nodeSum += r.nodes; }
 
             const bool mate = std::abs(r.score) >= MATE_SCORE - 1000;

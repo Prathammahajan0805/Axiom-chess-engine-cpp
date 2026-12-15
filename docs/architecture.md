@@ -1,19 +1,4 @@
-[Architecture and internals](#architecture-and-internals)
-- [Board representation](#board-representation)
-- [Move encoding](#move-encoding)
-- [Attack generation and magic bitboards](#attack-generation-and-magic-bitboards)
-- [Move generation](#move-generation)
-- [Making and unmaking moves](#making-and-unmaking-moves)
-- [Zobrist hashing](#zobrist-hashing)
-- [Transposition table](#transposition-table)
-- [Static exchange evaluation (SEE)](#static-exchange-evaluation-see)
-- [Search](#search)
-- [Move ordering and history heuristics](#move-ordering-and-history-heuristics)
-- [Time management](#time-management)
-- [Multithreading](#multithreading)
-- [Pondering](#pondering)
-- [Evaluation](#evaluation)
-## Architecture and internals
+# Architecture and internals
 
 Axiom uses a modular UCI architecture. The search operates independently of the evaluation implementation, allowing the engine to use either its classical handcrafted evaluation (HCE) or its neural network evaluation (NNUE).
 
@@ -36,71 +21,26 @@ flowchart LR
 
 The NNUE network uses a HalfKP feature representation and a neural architecture consisting of a feature transformer followed by fully connected layers. Its architecture, training process and inference implementation are documented separately in [`nnue.md`](nnue.md).
 
-### Evaluation
+## Contents
 
-Axiom supports two evaluation implementations:
+- [Board representation](#board-representation)
+- [Move encoding](#move-encoding)
+- [Attack generation and magic bitboards](#attack-generation-and-magic-bitboards)
+- [Move generation](#move-generation)
+- [Making and unmaking moves](#making-and-unmaking-moves)
+- [Zobrist hashing](#zobrist-hashing)
+- [Transposition table](#transposition-table)
+- [Static exchange evaluation (SEE)](#static-exchange-evaluation-see)
+- [Search](#search)
+- [Move ordering and history heuristics](#move-ordering-and-history-heuristics)
+- [Time management](#time-management)
+- [Multithreading](#multithreading)
+- [Pondering](#pondering)
+- [Evaluation](#evaluation): [NNUE](#nnue-evaluation) and [classical](#classical-evaluation)
+- [Regenerating magic numbers](#regenerating-magic-numbers)
+- [Legacy prototype](#legacy-prototype-mailbox)
 
-- **Classical evaluation (HCE):** A tapered handcrafted evaluation using PeSTO-style piece-square tables, material, mobility, pawn structure, king safety, threats and other positional terms.
-- **Neural evaluation (NNUE):** A trained neural network using HalfKP features, a 256-neuron feature transformer for each perspective, and fully connected layers.
-
-The active evaluator is selected through the engine's NNUE configuration. The classical evaluator remains available as an alternative.
-
-The search receives scores in centipawns from the side-to-move's perspective, regardless of which evaluator is active. This keeps the search implementation independent of the evaluation method.
-
-For the complete NNUE architecture, network format, training pipeline and inference details, see [`nnue.md`](nnue.md).
-
-#### Classical evaluation
-
-The classical evaluator is implemented in `evaluation.cpp`. Each term accumulates a middle-game and an end-game value per color; the two are blended by game phase:
-
-```cpp
-phase = min(24, sum(pieceWeight));
-score = (phase * mg + (24 - phase) * eg) / 24;
-```
-
-**Material and piece-square tables.** PeSTO-style tables with separate mid/end-game values. Material (mg/eg): pawn 82/94, knight 337/281, bishop 365/297, rook 477/512, queen 1025/936.
-
-| Term | Details |
-|---|---|
-| **Tempo** | +15 mg / +5 eg for the side to move |
-| **Bishop pair** | +20 mg / +40 eg |
-| **Mobility** | Per-piece lookup tables for knights, bishops, rooks and queens |
-| **Passed pawns** | Rank-dependent middle-game and end-game bonuses |
-| **Pawn structure** | Isolated, doubled, backward, connected and protected pawn terms |
-| **King safety** | King shield, king danger, file safety, pawn storms and virtual mobility |
-| **Rooks** | Open and semi-open file bonuses, seventh-rank bonuses |
-| **Threats** | Bonuses for attacks on enemy pieces |
-| **Outposts** | Bonuses for supported minor-piece outposts |
-| **Bad bishops** | Penalty based on friendly pawns on the bishop's color |
-| **Space** | Bonus for safe, controlled squares in the enemy half |
-| **Material imbalance** | Position-dependent knight and bishop adjustments |
-| **Opposite-colored bishops** | Endgame score scaling to reflect drawish tendencies |
-
-The classical evaluator's constants live in `evaluation.h` and `evaluation.cpp`.
-
-#### NNUE evaluation
-
-The NNUE evaluator is implemented separately from the classical evaluator. It uses a HalfKP feature transformer to encode the position into two perspective-dependent accumulator vectors. These are concatenated and passed through the dense network to produce a scalar evaluation.
-
-The network architecture and training details are maintained in [`nnue.md`](nnue.md).
-
----
-
-### NNUE documentation
-
-See [`nnue.md`](nnue.md) for:
-
-- HalfKP feature encoding and perspective handling
-- Feature transformer architecture
-- Dense network architecture
-- Network file format
-- Training data preparation and training pipeline
-- Calibration and quantization work
-- Runtime inference and performance considerations
-
-
-
-### Board representation
+## Board representation
 
 Defined in `board.hpp`. Squares are numbered **A1 = 0 … H8 = 63** (little-endian rank-file mapping: `square = rank * 8 + file`).
 
@@ -116,7 +56,7 @@ Defined in `board.hpp`. Squares are numbered **A1 = 0 … H8 = 63** (little-endi
 
 `loadFEN()` reads piece placement, side to move, castling rights, en-passant square and half-move clock, and computes both hashes. The full-move number is ignored. `toFEN()` serializes the **piece-placement field only**. The `Board` is a plain value type (≈31 KB) and is deep-copied for each search thread.
 
-### Move encoding
+## Move encoding
 
 Moves are packed into a single `uint32_t` (`moves.h`):
 
@@ -134,7 +74,7 @@ Moves are packed into a single `uint32_t` (`moves.h`):
 
 Accessors (`getFrom`, `getTo`, `getMovedPiece`, `isCapture`, `isEnPassant`, `isCastle`, …) are inline mask-and-shift helpers. `Move{0}` is the "null/no move" sentinel and prints as `0000` in UCI.
 
-### Attack generation and magic bitboards
+## Attack generation and magic bitboards
 
 `attacks.cpp` builds, once at start-up:
 
@@ -147,7 +87,7 @@ Accessors (`getFrom`, `getTo`, `getMovedPiece`, `isCapture`, `isEnPassant`, `isC
 
 Queries are single table lookups: `getRookAttacks(sq, occ)` and `getBishopAttacks(sq, occ)` (queens combine both).
 
-### Move generation
+## Move generation
 
 `movegen.cpp` generates **strictly legal** moves, so the search never has to make-then-test.
 
@@ -161,17 +101,17 @@ Queries are single table lookups: `getRookAttacks(sq, occ)` and `getBishopAttack
 
 Helpers: `isSquareAttacked`, `isInCheck`, `hasNonePawnPieces` (used to avoid null-move in pawn-only endgames, i.e. zugzwang protection).
 
-### Making and unmaking moves
+## Making and unmaking moves
 
 `makeMove` / `unMakeMove` (`makeMove.cpp`) update everything incrementally: piece bitboards, aggregate occupancies, mailbox, king squares, castling rights (king moves, rook moves, and rook captures on corner squares), en-passant square, half-move clock, and both Zobrist hashes. State needed to revert (en-passant square, king squares, castling rights, half-move clock, hashes) is pushed to the `history` stack; unmake restores it directly rather than recomputing.
 
 `makeNullMove` / `unmakeNullMove` flip the side to move (clearing en passant) for null-move pruning.
 
-### Zobrist hashing
+## Zobrist hashing
 
 `zobrist.cpp` generates 64-bit keys with a fixed-seed xorshift64 generator, so hashes are reproducible across runs: `randomForZobrist[12][64]` for pieces, `randomForCastling[16]` for each castling-rights combination, `randomForEnPassant[8]` per file, and `randomForSide`. A separate **pawn hash** (pieces `WP`/`BP` only) is maintained for the pawn-structure cache and the correction history.
 
-### Transposition table
+## Transposition table
 
 `TT.h` / `TT.cpp` implement a table shared by all search threads without locks.
 
@@ -179,7 +119,7 @@ Helpers: `isSquareAttacked`, `isInCheck`, `hasNonePawnPieces` (used to avoid nul
 
 - The table is an array of **clusters** of `CLUSTER_SIZE = 4` entries, aligned to 64 bytes (one cache line on common hardware). A position maps to one cluster with `hash & (clusterCount - 1)`.
 - Each `TTEntry` is 16 bytes: two `std::atomic<uint64_t>` words, `data` and `check = key ^ data`.
-- At the default 16 MB this gives 262,144 clusters (1,048,576 entries).
+- At the default 16 MB this gives 262,144 clusters (1,048,576 entries). The `Hash` option (1 to 4096 MB) is rounded down to a power-of-two number of clusters, because indexing uses a mask: 100 MB allocates 64 MB.
 
 | `data` bits | Field |
 |---|---|
@@ -208,13 +148,13 @@ An empty slot has `data == 0`.
 
 **Mate scores** are converted on store and probe (`scoreToTT` / `scoreFromTT`) so they stay correct at different plies.
 
-### Static exchange evaluation (SEE)
+## Static exchange evaluation (SEE)
 
 `see.cpp` evaluates a capture sequence on one square without making moves. It uses the iterative "swap list" algorithm: repeatedly add the least valuable attacker for the side to move, update the occupancy (which uncovers x-ray sliders behind captured/moving pieces), and at the end negamax the gain list backwards. Handles en-passant removal and avoids capturing with the king into a defended square. A quiet move starts with a gain of zero. Promotions are counted: a promoting move gains (new piece - pawn), and the promoted piece is what the opponent then captures. The swap list is resolved exactly (no sign-only early exit), so the returned value is the true exchange value, and `seeGE` agrees with it for every threshold.
 
 Values: pawn 100, knight 320, bishop 330, rook 500, queen 900, king 0 (`SEE_VALUE[]`). `seeGE(board, move, threshold)` is the convenience predicate used throughout the search.
 
-### Search
+## Search
 
 Implemented in `search.cpp`. Scores are in centipawns from the side to move's perspective; `MATE_SCORE = 30000`, `INF = 32000`, maximum search ply `MAX_PLY = 128`.
 
@@ -239,8 +179,8 @@ Implemented in `search.cpp`. Scores are in centipawns from the side to move's pe
 |---|---|
 | **Check extension** | +1 ply when in check |
 | **Singular extension** | depth ≥ 8, TT entry with depth ≥ depth-3, non-upper-bound, non-mate score. Searches the node without the TT move at depth `(depth-1)/2` with `sBeta = ttScore - 2*depth`. If that fails low, the TT move is extended by one ply; if `sBeta ≥ beta`, the node returns `sBeta`. The excluded search neither takes TT cutoffs nor stores to the table |
-| **Internal iterative reduction** | depth ≥ 4, no TT entry, not in check → depth - 1 |
-| **ProbCut** | depth ≥ 5, non-PV, not in check; tries captures that pass SEE against `beta + 150` with a depth - 4 search |
+| **Internal iterative reduction** | depth ≥ 4, not in check, and no TT entry or one with depth ≤ 0 → depth - 1 |
+| **ProbCut** | depth ≥ 5, non-PV, not in check, `staticEval + queen value ≥ beta + 150`; tries captures that pass SEE against `beta + 150 - staticEval` with a depth - 4 null-window search |
 | **Reverse futility pruning** | depth ≤ 6; margin `120*depth`, +30 if not improving |
 | **Razoring** | non-PV, depth ≤ 3, `staticEval + 120*depth < alpha`, confirmed by quiescence |
 | **Null-move pruning** | depth ≥ 3, not in check, side has non-pawn material; reduction `R = 2 + depth/6` |
@@ -254,7 +194,7 @@ Moves exempt from quiet pruning: the TT move, killers, the counter-move, moves w
 
 **Static-eval correction history.** A table indexed by side to move and the low bits of the pawn hash (`2 × 16384` entries) learns the average error between the static eval and the search result, and adds it back (`eval + corr/256`) to the static evaluation used for pruning decisions. It is updated at the end of non-check nodes, but only when the search result is a trustworthy sample of the static-eval error: not when the result is a fail-low bound whose best move is a capture or promotion, and not when the position is a mate score. This keeps tactical noise out of the table. Pawn captures update the pawn hash, so they select a different entry.
 
-### Move ordering and history heuristics
+## Move ordering and history heuristics
 
 Moves are scored once per node and picked by selection sort (best remaining first):
 
@@ -270,7 +210,7 @@ Moves are scored once per node and picked by selection sort (best remaining firs
 
 On a beta cutoff, the cutting quiet move gets a history bonus of `depth²` (using the gravity formula `h += bonus - h*|bonus|/16000`, clamped to ±16000), earlier quiets that failed to cut get a matching malus, captures update `captureHistory`, and killers/counter-moves are refreshed.
 
-### Time management
+## Time management
 
 Budget (`uci.cpp`, `computeSearchBudget`), for clock-based `go`:
 
@@ -295,7 +235,7 @@ For clock-based searches, after every completed iteration thread 0 recomputes a 
 
 clamped between 40% of `optimal` and the hard limit, so a move can run past `optimal` (up to 3×) when the position is unstable. The search also stops early on an **"easy move"** (depth ≥ 6, best move stable for ≥ 4 iterations, best move ahead of the second-best by > 50 cp, and ≥ 50% of `optimal` used). The hard limit is polled inside the search every 2048 nodes by thread 0.
 
-### Multithreading
+## Multithreading
 
 `Threads` (clamped to 1-256) starts that many search threads in a **Lazy-SMP style**: each thread owns a deep copy of the board and its own killers, history tables, continuation/capture/correction history, counter-moves, PV table and pawn hash table, and all threads run the same iterative-deepening loop while **sharing the transposition table**, which is how they help each other. There is no explicit work splitting. The table is lockless (see [Transposition table](#transposition-table)). Set `Threads` no higher than the number of CPU cores.
 
@@ -312,13 +252,30 @@ History values are bounded by the gravity update (clamped to ±16000), so entrie
 
 Thread 0 owns time management and prints `info` lines. When all threads finish, the result from the thread with the greatest completed depth (ties broken by score) is reported as `bestmove`.
 
-### Pondering
+## Pondering
 
 `go ponder` starts a search that ignores the time limits and does not send `bestmove` until `ponderhit` or `stop`. `ponderhit` turns it into a normal timed search, with the clock **restarted at the moment of `ponderhit`** (the time spent pondering was free, so the full budget is available). `bestmove` carries a `ponder` move taken from the principal variation when a legal one is available.
 
-### Evaluation (hand crafted version)
+## Evaluation
 
-`evaluation.cpp` returns a score in centipawns from the **side to move's** point of view. Each term accumulates a middle-game and an end-game value per color; the two are blended by game phase:
+Axiom has two evaluators behind a single function, `evaluatePosition` in `search.cpp`. Both return centipawns from the side to move's point of view, so no other search code depends on which one is active.
+
+| Evaluator | Used when |
+|---|---|
+| NNUE | A network is loaded and the `UseNNUE` option is on (the default) |
+| Classical (HCE) | No network was found, the file was rejected, or `UseNNUE` is off |
+
+### NNUE evaluation
+
+The network (HalfKP features, 256-wide accumulators, a 512-128-1 dense network, integer inference) is documented in [`nnue.md`](nnue.md), including how it was trained. Three things are specific to its use inside the search:
+
+- Each search thread owns a stack of accumulators indexed by `board.ply - rootPly`.
+- `doMove` and `doNullMove` in `search.cpp` wrap `makeMove` and `makeNullMove` and fill the new stack entry incrementally from its parent. Unmaking a move needs no counterpart, because the ply simply goes back.
+- `initSearchThread` rebuilds the root accumulators from scratch at the start of every search.
+
+### Classical evaluation
+
+The classical evaluator (`evaluation.cpp`) returns centipawns from the **side to move's** point of view. Each term accumulates a middle-game and an end-game value per color; the two are blended by game phase:
 
 ```
 phase  = min(24, Σ pieceWeight)      (N=1, B=1, R=2, Q=4; pawns and kings 0)
@@ -360,21 +317,20 @@ Evaluation constants live in `evaluation.h` (tables) and `evaluation.cpp` (the `
 The rook/bishop magic numbers in `magic_nums.h` were produced by `generateMagic_numbers.cpp`, a standalone program (it has its own `main`). For each square it enumerates every blocker subset of the relevant-occupancy mask, then searches for a collision-free multiplier using sparse random candidates (`rand & rand & rand` from an xorshift64 generator, rejecting candidates with too few high bits set), with up to 100,000,000 attempts per square.
 
 ```bash
-cd bitboards
-g++ -O3 -std=c++17 generateMagic_numbers.cpp -o genmagic
+# from the repository root
+g++ -O3 -std=c++17 src/generateMagic_numbers.cpp -o genmagic
 ./genmagic > magic_nums_new.h   # prints rookMagicNumbers[64] and bishopMagicNumbers[64]
 ```
 
-The tool prints the two arrays to standard output; paste them into `magic_nums.h` (keeping the `#pragma once` and `#include <cstdint>`) if you ever need to regenerate them. The existing numbers already work, so this is not needed for normal use.
+The tool prints the two arrays to standard output. Paste them into `src/magic_nums.h` (keeping the `#pragma once` and `#include <cstdint>`) if you ever need to regenerate them. The existing numbers already work, so this is not needed for normal use.
 
 ---
+
 ## Legacy prototype (`mailbox/`)
 
-The files in `mailbox/` are an **earlier, mailbox-based prototype**. It is kept for history and is **not** used by the engine; its `main.cpp` runs a perft divide on the Kiwipete position. To build it separately:
+The files in `mailbox/` are an **earlier, mailbox-based prototype**. It is kept for history and is **not** used by the engine; its `main.cpp` prints the start board and then runs a depth-6 perft divide on the Kiwipete position (slow, with output only at the end). To build it separately:
 
 ```bash
 cd mailbox
 g++ -O2 -std=c++17 main.cpp board.cpp -o legacy
 ```
-
----

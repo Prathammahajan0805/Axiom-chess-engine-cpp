@@ -31,7 +31,7 @@ constexpr int QA = 127;
 constexpr int MAX_FEATURES_ON = 30;    // non king pieces on the board: the most features one perspective can have
 
 #if defined(__AVX2__)
-// acc += sum of 4 neighbouring (u8 x i8) products, per 32 bit lane
+// acc += sum of 4 neighbouring (u8 x i8) products per 32 bit lane
 inline __m256i dotU8I8(__m256i acc, __m256i xu8, __m256i wi8) {
 #if defined(NNUE_VNNI) && defined(__AVXVNNI__)
     return _mm256_dpbusd_avx_epi32(acc, xu8, wi8);
@@ -43,8 +43,8 @@ inline __m256i dotU8I8(__m256i acc, __m256i xu8, __m256i wi8) {
 }
 #endif
 
-// array whose first element is 64-byte aligned (std::vector only guarantees 16); the SIMD code still uses unaligned
-// loads, so alignment is a speed matter, never a correctness one
+// array whose first element is 64-byte aligned (vector only guarantees 16) the simd code still uses unaligned
+// loads so alignment is a speed matter never a correctness one
 template <class T>
 struct AlignedArray {
     std::unique_ptr<unsigned char[]> raw;
@@ -61,7 +61,7 @@ struct AlignedArray {
 struct Network {
     AlignedArray<int16_t> ftW;         // FEATURES x L1, scale QA, one contiguous row per feature
     std::array<int16_t, L1> ftB{};
-    AlignedArray<int8_t> w1;           // L2 x DENSE_IN, per row scale
+    AlignedArray<int8_t> w1;           // L2 x DENSE_IN per row scale
     std::array<int32_t, L2> b1{};
     std::array<float, L2> rowScale{};  // 1 / (QA * qb_i)
     std::array<float, L2> w2{};
@@ -83,10 +83,13 @@ inline int kingSquare(const Board& b, int perspective) {
     return perspective == WHITE ? b.whiteKingSquare : b.blackKingSquare;
 }
 
-inline const int16_t* ftRow(int feature) { return g_net.ftW.p + static_cast<size_t>(feature) * L1; }
+inline const int16_t* ftRow(int feature) { 
+    return g_net.ftW.p + static_cast<size_t>(feature) * L1; 
+}
 inline void prefetchRow(const int16_t* r) {
 #if defined(__GNUC__)
-    for (int t = 0; t < L1 * 2; t += 64) __builtin_prefetch(reinterpret_cast<const char*>(r) + t, 0, 3);
+    for (int t = 0; t < L1 * 2; t += 64) 
+        __builtin_prefetch(reinterpret_cast<const char*>(r) + t, 0, 3);
 #else
     (void)r;
 #endif
@@ -97,8 +100,14 @@ inline void prefetchRow(const int16_t* r) {
 inline void updateAccumulator(int16_t* dst, const int16_t* src, const int* add, int nAdd, const int* sub, int nSub) {
     const int16_t* addRow[4];
     const int16_t* subRow[4];
-    for (int k = 0; k < nAdd; k++) { addRow[k] = ftRow(add[k]); prefetchRow(addRow[k]); }
-    for (int k = 0; k < nSub; k++) { subRow[k] = ftRow(sub[k]); prefetchRow(subRow[k]); }
+    for (int k = 0; k < nAdd; k++) { 
+        addRow[k] = ftRow(add[k]); 
+        prefetchRow(addRow[k]); 
+    }
+    for (int k = 0; k < nSub; k++) { 
+        subRow[k] = ftRow(sub[k]); 
+        prefetchRow(subRow[k]); 
+    }
     for (int j = 0; j < L1; j += 64) {
         __m256i r0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + j));
         __m256i r1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + j + 16));
@@ -147,15 +156,27 @@ inline void sumRows(int16_t* dst, const int* idx, int n) {
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + j + 48), r3);
     }
 }
-#else
+#else//fallback code if avx2 is unsupported
 inline void updateAccumulator(int16_t* dst, const int16_t* src, const int* add, int nAdd, const int* sub, int nSub) {
     for (int j = 0; j < L1; j++) dst[j] = src[j];
-    for (int k = 0; k < nAdd; k++) { const int16_t* r = ftRow(add[k]); for (int j = 0; j < L1; j++) dst[j] = static_cast<int16_t>(dst[j] + r[j]); }
-    for (int k = 0; k < nSub; k++) { const int16_t* r = ftRow(sub[k]); for (int j = 0; j < L1; j++) dst[j] = static_cast<int16_t>(dst[j] - r[j]); }
+    for (int k = 0; k < nAdd; k++) { 
+        const int16_t* r = ftRow(add[k]); 
+        for (int j = 0; j < L1; j++) 
+            dst[j] = static_cast<int16_t>(dst[j] + r[j]); 
+    }
+    for (int k = 0; k < nSub; k++) { 
+        const int16_t* r = ftRow(sub[k]); 
+        for (int j = 0; j < L1; j++) 
+            dst[j] = static_cast<int16_t>(dst[j] - r[j]); 
+    }
 }
 inline void sumRows(int16_t* dst, const int* idx, int n) {
     for (int j = 0; j < L1; j++) dst[j] = g_net.ftB[j];
-    for (int k = 0; k < n; k++) { const int16_t* r = ftRow(idx[k]); for (int j = 0; j < L1; j++) dst[j] = static_cast<int16_t>(dst[j] + r[j]); }
+    for (int k = 0; k < n; k++) { 
+        const int16_t* r = ftRow(idx[k]); 
+        for (int j = 0; j < L1; j++) 
+            dst[j] = static_cast<int16_t>(dst[j] + r[j]); 
+    }
 }
 #endif
 
@@ -368,8 +389,8 @@ void push(Stack& s, const Board& b, const Move& m, int rootPly) {
     const int promo = getPromotionPiece(m);
 
     for (int P = 0; P < 2; P++) {
-        if (kingMove && P == us) {           // this side king square changed: every feature index changes, rebuild
-            refreshPerspective(cur.v[P], b, P);   // post-move board: castling rook and captures already applied
+        if (kingMove && P == us) {           // this side king square changed every feature index changes rebuild
+            refreshPerspective(cur.v[P], b, P);   // postmove board castling rook and captures already applied
             continue;
         }
         const int ksq = kingSquare(b, P);    // this perspective king did not move
@@ -420,6 +441,7 @@ float forwardCp(const Accumulator& a, int sideToMove) {
         const __m256i hi = _mm256_set1_epi16(QA), zero = _mm256_setzero_si256();
         auto pack = [&](const int16_t* src, uint8_t* out) {
             for (int j = 0; j < L1; j += 32) {
+                //basically parallel clipped relu
                 const __m256i v0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + j)), zero), hi);
                 const __m256i v1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + j + 16)), zero), hi);
                 // packus works inside each 128 bit half, the permute puts the 32 bytes back into natural order

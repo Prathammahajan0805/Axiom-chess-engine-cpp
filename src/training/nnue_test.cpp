@@ -1,4 +1,4 @@
-#include "nnue/trainer.hpp"
+#include "trainer.hpp"
 #include <algorithm>
 #include <chrono>
 #include <numeric>
@@ -6,7 +6,7 @@
 #include <sstream>
 using namespace nnue;
 
-// mirror ranks, swap colours, swap side to move / castling / ep
+// mirror ranks, swap colors, swap side to move / castling / ep
 static std::string flipFEN(const std::string& fen) {
     std::istringstream ss(fen);
     std::string pl, side, cas, ep, rest; ss >> pl >> side >> cas >> ep; std::getline(ss, rest);
@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
     float lr = argc > 2 ? std::atof(argv[2]) : 1.0f;
     int epochs = argc > 3 ? std::atoi(argv[3]) : 30;
 
-    // 1) colour-flip symmetry: stm/nstm features of a position == those of its colour-flipped twin
+    // 1) color-flip symmetry: stm/nstm features of a position == those of its color-flipped twin
     Board a, b; int bad = 0, n = 0;
     {
         std::ifstream in(path); std::string line;

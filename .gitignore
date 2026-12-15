@@ -1,12 +1,25 @@
-bitboards/*.exe
-/*.exe
+# build outputs
+*.exe
+*.o
+*.gcda
+/Axiom-*
+/axiom
+/chess
+/datagen
+/train
+/calibrate
+/nnue_test
+/genmagic
+/legacy
+
+# local data, matches and scratch files
 /*.patch
-/engines
-/*.gcda
-/matches
-/logs
-/*.pgn
 /*.ps1
-/data
-/*.bin
 /*.py
+/*.bin
+/*.txt
+/*.pgn
+/data
+/engines
+/logs
+/matches
