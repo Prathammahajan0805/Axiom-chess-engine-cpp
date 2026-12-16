@@ -2,7 +2,7 @@
 
 All notable changes to Axiom are documented here.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-16
 
 ### Added
 - **NNUE evaluation** as the default evaluator, replacing the handcrafted evaluation as the primary one. HalfKP features (40,960), two 256-wide accumulators, and a 512-128-1 dense network. The classical evaluation remains as a fallback when no network is available, and the `UseNNUE` and `EvalFile` UCI options control the choice.
